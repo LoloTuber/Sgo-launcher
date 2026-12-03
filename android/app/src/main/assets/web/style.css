@@ -1264,6 +1264,8 @@ body.dark-theme.theme-slate .topbar { background: linear-gradient(135deg, #0b112
 }
 .today-hw-task.is-new { border-left-color: var(--amber); background: #fffaf3; }
 .today-hw-task > span:first-child { flex: 1; min-width: 0; }
+/* Прикреплённый учителем файл — справа от текста задания. */
+.today-hw-files { display: flex; flex: 0 0 auto; gap: 6px; }
 .today-hw-tomorrow { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .today-hw-tomorrow summary {
   cursor: pointer; font-size: 13px; font-weight: 700; color: var(--green-800);

@@ -1,7 +1,7 @@
 import { state } from '../state.js';
 import {
   escapeHtml, shortDate, markCls, localIsoDate, addDaysIso, capitalize, toast,
-  isImportantTalkSubject, formatAverage, isDebtMark, linkifyHtml,
+  isImportantTalkSubject, formatAverage, isDebtMark, linkifyHtml, fileHtml,
 } from '../utils.js';
 import {
   getScheduleNow, getNextSchoolDay, editScheduleNote, formatScheduleNote, formatLeft,
@@ -285,8 +285,10 @@ function homeworkCard() {
           <div class="today-hw-subject">${lesson.number}. ${escapeHtml(lesson.subject)}</div>
           ${lesson.tasks.map((task) => {
             const fresh = isNewHomework(today.date, lesson.number, task);
+            const files = (task.files || []).map((file) => fileHtml(file)).filter(Boolean).join("");
             return `<div class="today-hw-task ${fresh ? "is-new" : ""}">
               <span>${linkifyHtml(task.text)}</span>
+              ${files ? `<span class="today-hw-files">${files}</span>` : ""}
               ${fresh ? `<span class="new-badge">новое</span>` : ""}
             </div>`;
           }).join("")}
@@ -306,8 +308,10 @@ function homeworkCard() {
             <div class="today-hw-subject">${lesson.number}. ${escapeHtml(lesson.subject)}</div>
             ${lesson.tasks.map((task) => {
               const fresh = isNewHomework(tomorrow.date, lesson.number, task);
+              const files = (task.files || []).map((file) => fileHtml(file)).filter(Boolean).join("");
               return `<div class="today-hw-task ${fresh ? "is-new" : ""}">
-                <span>${escapeHtml(task.text)}</span>
+                <span>${linkifyHtml(task.text)}</span>
+                ${files ? `<span class="today-hw-files">${files}</span>` : ""}
                 ${fresh ? `<span class="new-badge">новое</span>` : ""}
               </div>`;
             }).join("")}
