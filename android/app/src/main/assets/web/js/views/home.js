@@ -1,7 +1,7 @@
 import { state } from '../state.js';
 import {
   escapeHtml, shortDate, markCls, localIsoDate, addDaysIso, capitalize, toast,
-  isImportantTalkSubject, formatAverage, isDebtMark,
+  isImportantTalkSubject, formatAverage, isDebtMark, linkifyHtml,
 } from '../utils.js';
 import {
   getScheduleNow, getNextSchoolDay, editScheduleNote, formatScheduleNote, formatLeft,
@@ -286,7 +286,7 @@ function homeworkCard() {
           ${lesson.tasks.map((task) => {
             const fresh = isNewHomework(today.date, lesson.number, task);
             return `<div class="today-hw-task ${fresh ? "is-new" : ""}">
-              <span>${escapeHtml(task.text)}</span>
+              <span>${linkifyHtml(task.text)}</span>
               ${fresh ? `<span class="new-badge">новое</span>` : ""}
             </div>`;
           }).join("")}

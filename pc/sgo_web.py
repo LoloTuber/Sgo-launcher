@@ -17,8 +17,8 @@ import webbrowser
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, quote, urlparse
 
 import sgo_homework as core
 from sgo_reports import (
@@ -410,6 +410,52 @@ def homework_data(state: AppState, target: Optional[date] = None) -> Dict[str, A
         "note": note, "lessons": payload, "tasksCount": sum(len(i["tasks"]) for i in payload),
     }
 
+def _cached_files(assignment_id: Any) -> List[Dict[str, str]]:
+    """Прикреплённые файлы задания из кэша подробностей (если они уже загружены).
+
+    Сам список дневника файлов не содержит — «Сетевой город» отдаёт вложения
+    только в подробностях задания. Поэтому файлы появляются в дневнике после
+    предзагрузки подробностей.
+    """
+    try:
+        key = int(assignment_id)
+    except (TypeError, ValueError):
+        return []
+    with _details_cache_lock:
+        entry = _details_cache.get(key)
+        if not entry or (time.time() - entry[0]) >= DETAILS_CACHE_TTL:
+            return []
+        files = entry[1].get("files") or []
+    result = []
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        result.append({
+            "name": str(item.get("name") or "Файл"),
+            "url": str(item.get("url") or ""),
+        })
+    return result
+
+
+def _attach_cached_files(days: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Дописывает к заданиям и оценкам прикреплённые файлы из кэша подробностей."""
+    for day in days or []:
+        for lesson in day.get("lessons") or []:
+            for task in lesson.get("tasks") or []:
+                files = _cached_files(task.get("id"))
+                if files:
+                    task["files"] = files
+                else:
+                    task.pop("files", None)
+            for mark in lesson.get("marks") or []:
+                files = _cached_files(mark.get("id"))
+                if files:
+                    mark["files"] = files
+                else:
+                    mark.pop("files", None)
+    return days
+
+
 def diary_data(state: AppState, week_start: Optional[str] = None, force: bool = False) -> Dict[str, Any]:
     if week_start:
         try: d = date.fromisoformat(week_start)
@@ -429,7 +475,8 @@ def diary_data(state: AppState, week_start: Optional[str] = None, force: bool = 
         if force and (now - last_forced) < FORCE_DIARY_COOLDOWN:
             force = False
         if cached is not None and not force and (now - stamp) < DIARY_CACHE_TTL:
-            return cached
+            return {"weekStart": cached.get("weekStart"), "weekEnd": cached.get("weekEnd"),
+                    "days": _attach_cached_files(cached.get("days") or [])}
         if force:
             _diary_forced_at[key] = now
 
@@ -447,8 +494,12 @@ def diary_data(state: AppState, week_start: Optional[str] = None, force: bool = 
             marks = []
             for a in lesson.get("assignments") or []:
                 text = core._clean_text(a.get("assignmentName") or "")
+                links = core.extract_links(a.get("assignmentName"))
                 if not core._is_empty_task(text):
-                    tasks.append({"id": a.get("id"), "text": text, "type": a.get("typeName") or ""})
+                    tasks.append({
+                        "id": a.get("id"), "text": text,
+                        "type": a.get("typeName") or "", "links": links,
+                    })
                 m = a.get("mark")
                 if isinstance(m, dict) and m.get("mark"):
                     marks.append({
@@ -468,7 +519,8 @@ def diary_data(state: AppState, week_start: Optional[str] = None, force: bool = 
     with _diary_cache_lock:
         _diary_cache[key] = result
         _diary_cache_time[key] = time.time()
-    return result
+    return {"weekStart": result.get("weekStart"), "weekEnd": result.get("weekEnd"),
+            "days": _attach_cached_files(result.get("days") or [])}
 
 
 def clear_diary_cache() -> None:
@@ -1079,9 +1131,22 @@ def assignment_details(state: AppState, assignment_id: int) -> Dict[str, Any]:
     for f in (info.get("attachments") or []):
         if not isinstance(f, dict):
             continue
-        name = _clean(f.get("name") or f.get("originalFileName"))
-        if name:
-            files.append(name)
+        name = _clean(f.get("originalFileName") or f.get("name"))
+        guid = str(f.get("attachmentGuid") or f.get("guid") or "").strip()
+        if len(guid) < 20:
+            guid = ""
+        if not name and not guid:
+            continue
+        files.append({
+            "name": name or "Файл",
+            "url": f"/api/attachment/{guid}" if guid else "",
+        })
+
+    # Ссылки из задания и из описания учителя — их видно в интерфейсе.
+    links = core.extract_links(
+        info.get("assignmentName"), info.get("description"),
+        info.get("problemName"), info.get("activityName"),
+    )
 
     # Предмет из группы («9г/Алгебра»).
     subject = ""
@@ -1136,11 +1201,24 @@ def assignment_details(state: AppState, assignment_id: int) -> Dict[str, Any]:
         "details": details,
         "teachers": teachers,
         "files": files,
+        "links": links,
     }
 
     with _details_cache_lock:
         _details_cache[assignment_id] = (time.time(), payload)
     return payload
+
+
+def attachment_bytes(state: AppState, guid: str) -> Tuple[bytes, str]:
+    """Скачивает прикреплённый файл задания из «Сетевого города»."""
+    guid = str(guid or "").strip()
+    if len(guid) < 20:
+        raise core.SgoError("Некорректный идентификатор файла.")
+    with state.lock:
+        state.connect()
+        resp = state.client.request("GET", f"attachments/{guid}", timeout=120)
+    content_type = str(resp.headers.get("Content-Type") or "application/octet-stream")
+    return resp.content, content_type
 
 
 def clear_details_cache() -> None:
@@ -1236,10 +1314,11 @@ def about_data(state: AppState) -> Dict[str, Any]:
 
 
 def preload_assignments(state: AppState, ids: List[int]) -> int:
-    """Заранее загружает подробности заданий в фоне.
+    """Загружает подробности заданий и возвращает, сколько их запрошено.
 
-    Ответ клиенту уходит сразу, а сами подробности кладутся в кэш:
-    к моменту клика по оценке они уже готовы.
+    Загрузка идёт в текущем потоке: клиенту нужен готовый кэш — по нему
+    в списке дневника появляются прикреплённые учителем файлы.
+    Неделя — около 30 заданий, это занимает несколько секунд.
     """
     wanted = []
     for raw in ids:
@@ -1252,14 +1331,12 @@ def preload_assignments(state: AppState, ids: List[int]) -> int:
     if not wanted:
         return 0
 
-    def worker() -> None:
-        for assignment_id in wanted:
-            try:
-                assignment_details(state, assignment_id)
-            except Exception as exc:
-                print(f"! предзагрузка подробностей ({assignment_id}) не удалась: {exc}", file=sys.stderr)
+    for assignment_id in wanted:
+        try:
+            assignment_details(state, assignment_id)
+        except Exception as exc:
+            print(f"! предзагрузка подробностей ({assignment_id}) не удалась: {exc}", file=sys.stderr)
 
-    threading.Thread(target=worker, name="sgo-details-preload", daemon=True).start()
     return len(wanted)
 
 class SgoHttpServer(ThreadingHTTPServer):
@@ -1298,6 +1375,28 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, payload: Any, status: int = 200) -> None:
         self._send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
+
+    def _send_attachment(self, body: bytes, content_type: str, name: str) -> None:
+        """Отдаёт файл вложения: имя — в заголовке, открывается в браузере."""
+        raw = str(name or "file")
+        # Имя может быть на русском — в заголовке его пишем по RFC 5987,
+        # а для старых браузеров оставляем латинское запасное имя.
+        stem, ext = os.path.splitext(raw)
+        ascii_stem = re.sub(r"[^A-Za-z0-9._\- ]", "_", stem).strip()
+        safe_ext = ext if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", ext or "") else ""
+        if re.search(r"[A-Za-z0-9]", ascii_stem):
+            ascii_name = (ascii_stem + safe_ext).strip() or "file"
+        else:
+            ascii_name = "file" + safe_ext
+        quoted = quote(raw, safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type or "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition",
+                         f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{quoted}')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD": self.wfile.write(body)
 
     def _error(self, message: str, status: int = 500) -> None:
         self._send_json({"ok": False, "error": message}, status)
@@ -1372,6 +1471,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 except ValueError: self._error("Некорректный id задания", 400); return
                 try: self._send_json({"ok": True, **assignment_details(self.state, aid)})
                 except Exception as exc: self._send_json({"ok": False, "error": str(exc)}, 502)
+            elif path.startswith("/api/attachment/"):
+                guid = path.rsplit("/", 1)[-1]
+                try:
+                    data, content_type = attachment_bytes(self.state, guid)
+                except Exception as exc:
+                    self._error(f"Не удалось получить файл: {exc}", 502); return
+                name = (query.get("name") or ["file"])[0]
+                self._send_attachment(data, content_type, name)
             elif path == "/api/refresh":
                 self.state.reset()
                 clear_diary_cache()

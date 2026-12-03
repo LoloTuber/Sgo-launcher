@@ -1,5 +1,7 @@
 package com.example.sgodiary
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -97,3 +99,78 @@ internal fun markNumber(value: String?): Double? {
 }
 
 internal fun weightKey(subject: String, date: String, value: String) = "$subject|$date|$value"
+
+// ---------- Ссылки в заданиях ----------
+
+private val ANCHOR_RE = Regex(
+    "<a\\s[^>]*href\\s*=\\s*[\"']?([^\"'\\s>]+)[\"']?[^>]*>(.*?)</a>",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+)
+private val URL_RE = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
+private val TAG_RE = Regex("<[^>]+>")
+
+/** Убирает HTML-теги и лишние пробелы — так же, как в ПК-версии. */
+internal fun plainText(value: String?): String {
+    var text = (value ?: "").replace(Regex("<\\s*br\\s*/?\\s*>", RegexOption.IGNORE_CASE), "\n")
+    text = text.replace(Regex("</\\s*(p|div|li)\\s*>", RegexOption.IGNORE_CASE), "\n")
+    text = TAG_RE.replace(text, "")
+    text = text.replace("&nbsp;", " ").replace("&amp;", "&")
+        .replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&#39;", "'")
+    return text.trim()
+}
+
+/**
+ * Находит ссылки в задании: и в HTML-описании учителя, и в самом тексте.
+ * Возвращает JSON-массив объектов {url, title}.
+ */
+internal fun extractLinks(vararg texts: String?): JSONArray {
+    val result = JSONArray()
+    val seen = LinkedHashSet<String>()
+    for (raw in texts) {
+        if (raw.isNullOrEmpty()) continue
+        ANCHOR_RE.findAll(raw).forEach { match ->
+            addLink(result, seen, match.groupValues[1], plainText(match.groupValues[2]))
+        }
+        URL_RE.findAll(plainText(raw)).forEach { match ->
+            val url = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', '»')
+            addLink(result, seen, url, "")
+        }
+    }
+    return result
+}
+
+private fun addLink(result: JSONArray, seen: MutableSet<String>, url: String, title: String) {
+    val clean = url.trim()
+    if (clean.isEmpty()) return
+    val lower = clean.lowercase(Locale.getDefault())
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return
+    if (!seen.add(clean)) return
+    result.put(JSONObject().apply {
+        put("url", clean)
+        put("title", title.ifEmpty { clean })
+    })
+}
+
+/**
+ * Заголовок Content-Disposition для скачивания файла.
+ *
+ * Кириллическое имя нельзя класть в filename без кодирования — часть браузеров
+ * его ломает. Поэтому рядом кладём латинский запасной вариант, а настоящее имя
+ * передаём по RFC 5987 в UTF-8.
+ */
+internal fun contentDisposition(name: String?): String {
+    val raw = (name ?: "").trim()
+    if (raw.isEmpty()) return "attachment; filename=\"file\""
+    val dot = raw.lastIndexOf('.')
+    val ext = if (dot > 0 && dot < raw.length - 1) raw.substring(dot) else ""
+    val safeExt = ext.filter { it.isLetterOrDigit() }.take(10)
+    val fallback = "file$safeExt"
+    val encoded = try {
+        java.net.URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+    } catch (e: Exception) {
+        ""
+    }
+    return if (encoded.isEmpty()) "attachment; filename=\"$fallback\""
+    else "attachment; filename=\"$fallback\"; filename*=UTF-8''$encoded"
+}

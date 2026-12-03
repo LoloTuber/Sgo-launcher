@@ -325,8 +325,11 @@ class SgoClient:
                 info = data
         except (SgoError, ValueError):
             info = {}
-            
-        self._assignment_info[key] = info
+
+        # Пустой ответ в кэш не кладём: иначе одна неудачная попытка
+        # (например, сразу после входа) останется без файлов до конца сеанса.
+        if info:
+            self._assignment_info[key] = info
         return info
 
 
@@ -462,14 +465,25 @@ def _teachers_line(info: Dict[str, Any]) -> str:
     return ", ".join(names)
 
 
-def _files_of(info: Dict[str, Any]) -> List[str]:
-    names = []
+def _files_of(info: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Прикреплённые файлы задания: имя и guid для скачивания."""
+    files: List[Dict[str, str]] = []
     for item in info.get("attachments") or []:
-        if isinstance(item, dict):
-            name = str(item.get("name") or item.get("originalFileName") or "").strip()
-            if name:
-                names.append(name)
-    return names
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("originalFileName") or item.get("name") or "").strip()
+        guid = str(item.get("attachmentGuid") or item.get("guid") or item.get("fileGuid") or "").strip()
+        # Идентификатор файла — длинный GUID; короткие числа в guid не годится.
+        if len(guid) < 20:
+            guid = ""
+        if not name and not guid:
+            continue
+        files.append({
+            "name": name or "Файл",
+            "guid": guid,
+            "url": f"/api/attachment/{guid}" if guid else "",
+        })
+    return files
 
 
 def collect(lessons: List[Dict[str, Any]], client: Optional["SgoClient"] = None) -> List[Dict[str, Any]]:
@@ -514,6 +528,10 @@ def collect(lessons: List[Dict[str, Any]], client: Optional["SgoClient"] = None)
 
             teacher = _assignment_teacher(a) or _teachers_line(info)
             files = _files_of(info)
+            links = extract_links(
+                a.get("assignmentName"), info.get("description"),
+                info.get("problemName"), info.get("activityName"),
+            )
 
             if not text and not details:
                 continue
@@ -527,6 +545,7 @@ def collect(lessons: List[Dict[str, Any]], client: Optional["SgoClient"] = None)
                 "details": details,
                 "details_label": label,
                 "files": files,
+                "links": links,
                 "due": _as_date(a.get("dueDate")).isoformat() if _as_date(a.get("dueDate")) else None,
             })
             
@@ -543,6 +562,39 @@ def collect(lessons: List[Dict[str, Any]], client: Optional["SgoClient"] = None)
 
 _EMPTY_TASK = re.compile(r"^(без\s+домашн|нет\s+задани|не\s+задано)", re.IGNORECASE)
 
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_ANCHOR_RE = re.compile(r"<a\s[^>]*href\s*=\s*[\"']?([^\"'\s>]+)[\"']?[^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+
+
+def _add_link(found: List[Dict[str, str]], seen: set, url: str, title: str) -> None:
+    """Добавляет ссылку, если она безопасная (http/https) и ещё не встречалась."""
+    url = (url or "").strip()
+    if not url:
+        return
+    lowered = url.lower()
+    if not (lowered.startswith("http://") or lowered.startswith("https://")):
+        return
+    if url in seen:
+        return
+    seen.add(url)
+    found.append({"url": url, "title": title or url})
+
+
+def extract_links(*texts: Any) -> List[Dict[str, str]]:
+    """Находит ссылки в задании: и в HTML-описании учителя, и в самом тексте."""
+    found: List[Dict[str, str]] = []
+    seen: set = set()
+    for raw in texts:
+        if not raw:
+            continue
+        text = str(raw)
+        # Ссылки из HTML-тегов <a href="..."> — учитель часто пишет их так.
+        for match in _ANCHOR_RE.finditer(text):
+            _add_link(found, seen, match.group(1), _clean_text(match.group(2)))
+        # Простые ссылки в тексте задания.
+        for match in _URL_RE.finditer(_clean_text(text)):
+            _add_link(found, seen, match.group(0).rstrip(".,);:!?»"), "")
+    return found
 
 def _is_empty_task(text: str) -> bool:
     stripped = text.strip()

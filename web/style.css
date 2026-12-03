@@ -354,6 +354,33 @@ body.dark-theme .diary-day.is-highlight {
   transition: transform 0.15s;
 }
 .hw-task.open .hw-chevron { transform: rotate(90deg); }
+
+/* Кнопка копирования задания — рядом с текстом. */
+.hw-copy {
+  flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: var(--white); color: var(--ink-soft);
+  font-size: 13px; line-height: 1; cursor: pointer;
+}
+.hw-copy:hover { background: var(--green-50); color: var(--green-700); border-color: var(--green-200); }
+.hw-copy:active { transform: scale(0.94); }
+body.dark-theme .hw-copy { background: var(--white); color: var(--ink); }
+body.dark-theme .hw-copy:hover { background: var(--green-100); }
+
+/* Ссылки в тексте задания и в комментарии учителя. */
+.hw-link {
+  color: var(--green-700); text-decoration: underline;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.hw-link:hover { color: var(--green-800); }
+body.dark-theme .hw-link { color: #7fd8a8; }
+.hw-links { padding: 0 10px 8px; font-size: 12.5px; }
+.hw-links .hw-link { display: inline-block; margin-right: 8px; }
+/* Прикреплённые учителем файлы — прямо в списке дневника. */
+.hw-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+.dl-mark-wrap > .hw-files { padding: 0 8px; }
+a.file { text-decoration: none; }
+a.file:hover { background: var(--green-100); }
 .hw-details {
   padding: 8px 10px; border-top: 1px dashed var(--line);
   background: var(--green-50); font-size: 13px; line-height: 1.45;

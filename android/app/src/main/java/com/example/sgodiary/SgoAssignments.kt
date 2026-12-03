@@ -11,34 +11,51 @@ import org.json.JSONObject
  * ходить в СГО. Заранее загруженные подробности лежат в том же кэше.
  */
 internal fun SgoClient.getAssignmentJson(id: Int): String {
-    synchronized(detailsCache) {
-        val cached = detailsCache[id]
-        if (cached != null && System.currentTimeMillis() - cached.first < DETAILS_CACHE_TTL) {
-            return cached.second
-        }
+    val cached = synchronized(detailsCache) {
+        val entry = detailsCache[id]
+        if (entry != null && System.currentTimeMillis() - entry.first < DETAILS_CACHE_TTL) entry else null
+    }
+    if (cached != null) {
+        rememberAttachmentFiles(id, cached.second)
+        return cached.second
     }
 
     val json = fetchAssignmentJson(id)
     synchronized(detailsCache) { detailsCache[id] = Pair(System.currentTimeMillis(), json) }
+    rememberAttachmentFiles(id, json)
     return json
 }
 
 /**
- * Заранее загружает подробности заданий в фоне.
- * Ответ клиенту не ждёт — к моменту клика подробности уже в кэше.
+ * Запоминает прикреплённые файлы задания.
+ * Они нужны, чтобы вложения учителя были видны прямо в списке дневника.
+ */
+private fun SgoClient.rememberAttachmentFiles(id: Int, json: String) {
+    try {
+        val files = JSONObject(json).optJSONArray("files") ?: JSONArray()
+        synchronized(attachmentFiles) { attachmentFiles[id] = files }
+    } catch (e: Exception) {
+        Log.w("SGO_DETAILS", "Не удалось запомнить файлы задания $id: ${e.message}")
+    }
+}
+
+/**
+ * Загружает подробности заданий.
+ *
+ * Загрузка идёт в текущем потоке: клиенту нужен готовый кэш — по нему
+ * в списке дневника появляются прикреплённые учителем файлы.
+ * Неделя — около 30 заданий, это занимает несколько секунд.
  */
 internal fun SgoClient.preloadAssignments(ids: List<Int>) {
     val wanted = ids.filter { it > 0 }.distinct()
     if (wanted.isEmpty()) return
-    Thread({
-        for (id in wanted) {
-            try {
-                getAssignmentJson(id)
-            } catch (e: Exception) {
-                Log.w("SGO_DETAILS", "Не удалось загрузить подробности $id: ${e.message}")
-            }
+    for (id in wanted) {
+        try {
+            getAssignmentJson(id)
+        } catch (e: Exception) {
+            Log.w("SGO_DETAILS", "Не удалось загрузить подробности $id: ${e.message}")
         }
-    }, "sgo-details-preload").start()
+    }
 }
 
 private fun SgoClient.fetchAssignmentJson(id: Int): String {
@@ -66,21 +83,38 @@ private fun SgoClient.fetchAssignmentJson(id: Int): String {
     val detailTexts = ArrayList<String>()
     for (key in listOf("description", "problemName", "activityName", "comment")) {
         if (!info.has(key) || info.isNull(key)) continue
-        val text = cleanText(info.optString(key))
+        // Учитель пишет описание HTML — убираем теги, ссылки собираем отдельно.
+        val text = plainText(cleanText(info.optString(key)))
         if (text.isNotEmpty() && !detailTexts.contains(text)) detailTexts.add(text)
     }
     for (text in detailTexts) details.put(text)
     res.put("details", details)
 
+    // Прикреплённые файлы: имя и адрес для открытия.
     val files = JSONArray()
     info.optJSONArray("attachments")?.let { fArr ->
         for (i in 0 until fArr.length()) {
             val obj = fArr.getJSONObject(i)
-            val name = cleanText(obj.optString("name").ifEmpty { obj.optString("originalFileName") })
-            if (name.isNotEmpty()) files.put(name)
+            val name = cleanText(obj.optString("originalFileName").ifEmpty { obj.optString("name") })
+            var guid = cleanText(obj.optString("attachmentGuid").ifEmpty { obj.optString("guid") })
+            // Идентификатор файла — длинный GUID; короткие значения не годятся.
+            if (guid.length < 20) guid = ""
+            if (name.isEmpty() && guid.isEmpty()) continue
+            files.put(JSONObject().apply {
+                put("name", name.ifEmpty { "Файл" })
+                put("url", if (guid.isEmpty()) "" else "/api/attachment/$guid")
+            })
         }
     }
     res.put("files", files)
+
+    // Ссылки из задания и из описания учителя.
+    res.put("links", extractLinks(
+        info.optString("assignmentName"),
+        info.optString("description"),
+        info.optString("problemName"),
+        info.optString("activityName"),
+    ))
 
     // Предмет из группы («9г/Алгебра»).
     val subject = cleanText(info.optJSONObject("subjectGroup")?.optString("name"))

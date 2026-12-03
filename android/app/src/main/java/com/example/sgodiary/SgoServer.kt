@@ -263,6 +263,34 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
                 return newFixedLengthResponse(Response.Status.OK, "application/json", about.toString())
             }
 
+            // Файл, прикреплённый к заданию: отдаём браузеру как есть.
+            if (uri.startsWith("/api/attachment/")) {
+                val guid = uri.substringAfterLast("/")
+                if (guid.length < 20) {
+                    return newFixedLengthResponse(
+                        Response.Status.NOT_FOUND, "application/json", "{\"ok\":false}"
+                    )
+                }
+                return try {
+                    val (bytes, contentType) = retryOnAuth { client.downloadAttachment(guid) }
+                    val name = query["name"]?.firstOrNull() ?: ""
+                    val response = newFixedLengthResponse(
+                        Response.Status.OK, contentType,
+                        ByteArrayInputStream(bytes), bytes.size.toLong()
+                    )
+                    // Имя файла — в UTF-8, латинский запасной вариант рядом.
+                    response.addHeader("Content-Disposition", contentDisposition(name))
+                    response
+                } catch (e: Exception) {
+                    Log.w("SGO_SERVER", "Не удалось получить файл: ${e.message}", e)
+                    newFixedLengthResponse(
+                        Response.Status.INTERNAL_ERROR,
+                        "application/json",
+                        JSONObject().put("ok", false).put("error", e.message ?: "Ошибка").toString()
+                    )
+                }
+            }
+
             val payload: String? = try {
                 retryOnAuth {
                     when {

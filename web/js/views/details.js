@@ -8,7 +8,7 @@
  * Здесь же — локальный кэш подробностей, чтобы повторный клик не ходил в сеть.
  */
 
-import { escapeHtml, markCls, formatAverage } from '../utils.js';
+import { escapeHtml, markCls, formatAverage, fileHtml, linkHtml, linkifyHtml } from '../utils.js';
 import { storageGet, storageSet } from '../storage.js';
 import * as api from '../api.js';
 
@@ -79,7 +79,7 @@ export function renderAssignmentDetails(data, markValue, skipTopic) {
     rows.push(
       `<div class="dl-row dl-row-wide">
          <span class="label">Комментарий</span>
-         <span class="value">${escapeHtml(text)}</span>
+         <span class="value">${linkifyHtml(text)}</span>
        </div>`
     );
   });
@@ -88,9 +88,16 @@ export function renderAssignmentDetails(data, markValue, skipTopic) {
     rows.push(
       `<div class="dl-row dl-row-wide">
          <span class="label">Файлы</span>
-         <div class="files">${data.files
-           .map((file) => `<span class="file">📎 ${escapeHtml(file)}</span>`)
-           .join("")}</div>
+         <div class="files">${data.files.map((file) => fileHtml(file)).join("")}</div>
+       </div>`
+    );
+  }
+
+  if (data.links && data.links.length) {
+    rows.push(
+      `<div class="dl-row dl-row-wide">
+         <span class="label">Ссылки</span>
+         <div class="files">${data.links.map((link) => linkHtml(link)).join("")}</div>
        </div>`
     );
   }

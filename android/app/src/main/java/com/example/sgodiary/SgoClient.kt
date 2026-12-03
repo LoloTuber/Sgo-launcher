@@ -86,6 +86,10 @@ class SgoClient {
     // сразу, без повторного запроса в СГО.
     internal val detailsCache = mutableMapOf<Int, Pair<Long, String>>()
 
+    // Прикреплённые файлы заданий (id → список файлов). Нужны, чтобы
+    // вложения учителя были видны прямо в списке дневника.
+    internal val attachmentFiles = mutableMapOf<Int, JSONArray>()
+
     // Время последнего принудительного перечитывания недели дневника:
     // нужно, чтобы «След. неделя» не превращалась в частые запросы.
     internal val diaryForcedAt = mutableMapOf<String, Long>()
@@ -103,6 +107,7 @@ class SgoClient {
         synchronized(diaryCache) { diaryCache.clear() }
         synchronized(jsonCache) { jsonCache.clear() }
         synchronized(detailsCache) { detailsCache.clear() }
+        synchronized(attachmentFiles) { attachmentFiles.clear() }
         synchronized(diaryForcedAt) { diaryForcedAt.clear() }
         synchronized(termPeriodsCache) { termPeriodsCache.clear() }
     }
@@ -235,5 +240,30 @@ class SgoClient {
             throw AuthExpiredException()
         }
         return try { JSONObject(res.body?.string() ?: "{}") } catch (e: Exception) { JSONObject() }
+    }
+
+    /**
+     * Скачивает файл, прикреплённый к заданию.
+     * Возвращает байты и тип содержимого — приложение отдаёт их браузеру.
+     */
+    internal fun downloadAttachment(guid: String): Pair<ByteArray, String> {
+        val url = (baseUrl + "attachments/$guid").toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("Некорректный адрес файла")
+        val req = getBuilder(url.toString()).header("at", token ?: "").build()
+        val res = client.newCall(req).execute()
+        if (res.code == 401 || res.code == 403) {
+            res.close()
+            token = null
+            tokenExpiresAt = 0
+            throw AuthExpiredException()
+        }
+        if (!res.isSuccessful) {
+            val code = res.code
+            res.close()
+            throw IllegalStateException("СГО вернул HTTP $code")
+        }
+        val bytes = res.body?.bytes() ?: ByteArray(0)
+        val type = res.header("Content-Type") ?: "application/octet-stream"
+        return bytes to type
     }
 }

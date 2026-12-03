@@ -1,4 +1,4 @@
-import { escapeHtml } from '../utils.js';
+import { escapeHtml, linkifyHtml, linksHtml, fileHtml } from '../utils.js';
 
 export function renderHomework(homework) {
   document.querySelector("#hw-label").textContent = homework.label + (homework.isTomorrow ? " · завтра" : "");
@@ -18,15 +18,17 @@ export function renderHomework(homework) {
       ? `<ul class="tasks">${lesson.tasks.map((task) => {
           const details = (task.details || []).map((d) => {
             const label = task.details_label ? `<b>${escapeHtml(task.details_label)}:</b> ` : "";
-            return `<p class="task-detail">${label}${escapeHtml(d)}</p>`;
+            return `<p class="task-detail">${label}${linkifyHtml(d)}</p>`;
           }).join("");
+          const links = linksHtml(task.links, task.text);
           const files = (task.files || []).length
-            ? `<div class="files">${task.files.map((f) => `<span class="file">📎 ${escapeHtml(f)}</span>`).join("")}</div>`
+            ? `<div class="files">${task.files.map((f) => fileHtml(f)).join("")}</div>`
             : "";
           const type = task.type ? `<span class="file">${escapeHtml(task.type)}</span>` : "";
           return `<li>
-            ${task.text ? `<p class="task-text">${escapeHtml(task.text)}</p>` : ""}
+            ${task.text ? `<p class="task-text">${linkifyHtml(task.text)}</p>` : ""}
             ${details}
+            ${links ? `<div class="files">${links}</div>` : ""}
             ${files || type ? `<div class="files">${type}${files}</div>` : ""}
           </li>`;
         }).join("")}</ul>`

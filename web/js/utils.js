@@ -81,6 +81,92 @@ export function isDebtMark(value) {
   return s === "." || s === "-";
 }
 
+const URL_RE = /(https?:\/\/[^\s<>"']+)/gi;
+
+/**
+ * Текст с кликабельными ссылками.
+ *
+ * Текст сначала экранируется, поэтому HTML из «Сетевого города» в интерфейс
+ * не попадает: в ссылку попадает только адрес, начинающийся с http(s).
+ */
+export function linkifyHtml(text) {
+  const safe = escapeHtml(text);
+  return safe.replace(URL_RE, (match) => {
+    const trimmed = match.replace(/[.,;:!?)]+$/, "");
+    const tail = match.slice(trimmed.length);
+    if (!trimmed) return match;
+    return `<a class="hw-link" href="${trimmed}" target="_blank" rel="noopener noreferrer">${trimmed}</a>${tail}`;
+  });
+}
+
+/** Ссылка на файл вложения: кликабельна, если сервер дал адрес. */
+export function fileHtml(file) {
+  if (!file) return "";
+  const name = typeof file === "string" ? file : (file.name || "Файл");
+  const url = typeof file === "string" ? "" : String(file.url || "");
+  const label = escapeHtml(name);
+  if (!url) return `<span class="file">📎 ${label}</span>`;
+  const sep = url.includes("?") ? "&" : "?";
+  const href = escapeHtml(`${url}${sep}name=${encodeURIComponent(name)}`);
+  return `<a class="file" href="${href}" target="_blank" rel="noopener noreferrer">📎 ${label}</a>`;
+}
+
+/** Ссылка из задания: адрес и подпись. Только http(s). */
+export function linkHtml(link) {
+  if (!link) return "";
+  const url = typeof link === "string" ? link : String(link.url || "");
+  if (!/^https?:\/\//i.test(url)) return "";
+  const title = (typeof link === "string" ? "" : String(link.title || "")) || url;
+  return `<a class="hw-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(title)}</a>`;
+}
+
+/**
+ * Ссылки задания отдельной строкой.
+ *
+ * Если ссылка уже есть в самом тексте задания, второй раз её не показываем —
+ * иначе адрес дублируется прямо под собой.
+ */
+export function linksHtml(links, text) {
+  const source = String(text || "");
+  return (links || [])
+    .filter((link) => {
+      const url = typeof link === "string" ? link : String((link && link.url) || "");
+      if (!url) return false;
+      return !source.includes(url);
+    })
+    .map((link) => linkHtml(link))
+    .filter(Boolean)
+    .join("");
+}
+
+/**
+ * Копирует текст в буфер обмена.
+ * Если API буфера недоступен (или окно без фокуса) — пробуем старый способ.
+ */
+export async function copyText(text) {
+  const value = String(text == null ? "" : text);
+  if (!value) return false;
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch (_) {
+    try {
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
 /** «Разговоры о важном» — только понедельник; в дневнике не показываем. */
 export function isImportantTalkSubject(subject) {
   return /^разговоры?\s+о\s+важном/i.test(String(subject == null ? "" : subject).trim());

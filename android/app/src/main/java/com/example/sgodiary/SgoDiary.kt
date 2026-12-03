@@ -56,6 +56,8 @@ internal fun SgoClient.getHomeworkForTomorrow(): JSONObject {
                             put("id", task.optInt("id"))
                             put("text", text)
                             put("type", task.optString("type"))
+                            put("links", task.optJSONArray("links") ?: extractLinks(text))
+                            put("files", task.optJSONArray("files") ?: JSONArray())
                         })
                     }
                 }
@@ -208,11 +210,11 @@ internal fun SgoClient.getDiaryJson(weekStr: String?, force: Boolean = false): S
         val cached = diaryCache[weekStart]
         if (cached != null && now - cached.first < DIARY_CACHE_TTL) {
             if (!force) {
-                return cached.second
+                return withCachedFiles(cached.second)
             }
             val lastForced = synchronized(diaryForcedAt) { diaryForcedAt[weekStart] ?: 0L }
             if (now - lastForced < FORCE_DIARY_COOLDOWN) {
-                return cached.second
+                return withCachedFiles(cached.second)
             }
             synchronized(diaryForcedAt) { diaryForcedAt[weekStart] = now }
         }
@@ -272,6 +274,7 @@ internal fun SgoClient.getDiaryJson(weekStr: String?, force: Boolean = false): S
                         put("id", a.optInt("id"))
                         put("text", topic)
                         put("type", a.optString("typeName"))
+                        put("links", extractLinks(topic))
                     })
                 }
 
@@ -309,7 +312,45 @@ internal fun SgoClient.getDiaryJson(weekStr: String?, force: Boolean = false): S
 
     val json = response.toString()
     synchronized(diaryCache) { diaryCache[weekStart] = Pair(System.currentTimeMillis(), json) }
-    return json
+    return withCachedFiles(json)
+}
+
+/**
+ * Дописывает к заданиям и оценкам прикреплённые файлы из кэша подробностей.
+ *
+ * Список дней в «Сетевом городе» файлов не содержит — они лежат в подробностях
+ * задания. Поэтому после предзагрузки подробностей список дневника дополняется
+ * вложениями учителя.
+ */
+private fun SgoClient.withCachedFiles(json: String): String {
+    return try {
+        val root = JSONObject(json)
+        val days = root.optJSONArray("days") ?: return json
+        for (i in 0 until days.length()) {
+            val lessons = days.getJSONObject(i).optJSONArray("lessons") ?: continue
+            for (j in 0 until lessons.length()) {
+                val lesson = lessons.getJSONObject(j)
+                attachFilesTo(lesson.optJSONArray("tasks"))
+                attachFilesTo(lesson.optJSONArray("marks"))
+            }
+        }
+        root.toString()
+    } catch (e: Exception) {
+        Log.w("SGO_DIARY", "Не удалось добавить файлы в дневник: ${e.message}")
+        json
+    }
+}
+
+/** Дописывает файлы задания в список заданий или оценок. */
+private fun SgoClient.attachFilesTo(items: JSONArray?) {
+    if (items == null) return
+    for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        val id = item.optInt("id", 0)
+        if (id <= 0) continue
+        val files = synchronized(attachmentFiles) { attachmentFiles[id] }
+        if (files != null && files.length() > 0) item.put("files", files) else item.remove("files")
+    }
 }
 
 /**

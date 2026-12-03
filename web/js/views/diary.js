@@ -1,5 +1,5 @@
 import * as api from '../api.js';
-import { escapeHtml, shortDate, markCls, isImportantTalkSubject } from '../utils.js';
+import { escapeHtml, shortDate, markCls, isImportantTalkSubject, linkifyHtml, linksHtml, fileHtml, copyText, toast } from '../utils.js';
 import { getSettings } from '../settings.js';
 import { isNewHomework, isNewMark, newHomeworkCount } from '../changes.js';
 import { renderAssignmentDetails, loadDetails, preloadDetails } from './details.js';
@@ -16,6 +16,7 @@ import { weekStartIso } from '../utils.js';
 export function renderDiary(data) {
   const list = document.querySelector("#diary-list");
   const settings = getSettings();
+  _renderedWeek = (data && data.weekStart) || "";
 
   // «Разговоры о важном» в дневнике не показываем.
   const visibleLessons = (day) => (day.lessons || [])
@@ -73,6 +74,19 @@ export function renderDiary(data) {
     });
   });
 
+  // Копирование задания: текст, комментарий учителя, ссылки и файлы.
+  list.querySelectorAll(".hw-copy").forEach((btn) => {
+    btn.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const taskEl = btn.closest(".hw-task");
+      const taskId = taskEl ? taskEl.dataset.taskId : "";
+      const textEl = taskEl ? taskEl.querySelector(".hw-task-text") : null;
+      const copied = await copyHomework(taskId, textEl ? textEl.textContent : "");
+      toast(copied ? "Задание скопировано" : "Не удалось скопировать");
+    });
+  });
+
   // Оценки тоже кликабельны: по ним видно, за что поставили отметку.
   list.querySelectorAll(".dl-mark[data-mark-id]").forEach((mark) => {
     mark.addEventListener("click", () => toggleMark(mark));
@@ -108,6 +122,7 @@ function weekAssignmentIds(data) {
 }
 
 let _detailsPreloadKey = "";
+let _renderedWeek = "";
 
 /** Не чаще раза в минуту на неделю просим сервер заранее взять подробности. */
 function scheduleDetailsPreload(data) {
@@ -117,7 +132,60 @@ function scheduleDetailsPreload(data) {
   const key = `${week}:${ids.length}:${ids[0]}:${ids[ids.length - 1]}`;
   if (key === _detailsPreloadKey) return;
   _detailsPreloadKey = key;
-  setTimeout(() => preloadDetails(ids), 800);
+  setTimeout(() => {
+    preloadDetails(ids)
+      .then(() => showAttachedFiles(week))
+      .catch(() => null);
+  }, 800);
+}
+
+/**
+ * Дописывает в список дневника прикреплённые учителем файлы.
+ *
+ * Сам список дней в «Сетевом городе» файлов не содержит — они лежат
+ * в подробностях задания. После предзагрузки сервер знает о них и
+ * отдаёт их в следующем ответе, поэтому список дополняем на месте:
+ * без перерисовки и без сброса раскрытых заданий.
+ */
+async function showAttachedFiles(week) {
+  if (!week || week !== _renderedWeek) return;
+
+  let fresh = null;
+  try {
+    fresh = await api.getDiary(week);
+  } catch (_) {
+    return;
+  }
+  if (!fresh || !fresh.days || week !== _renderedWeek) return;
+
+  const list = document.querySelector("#diary-list");
+  if (!list) return;
+
+  for (const day of fresh.days || []) {
+    for (const lesson of day.lessons || []) {
+      for (const task of lesson.tasks || []) {
+        const row = list.querySelector(`.hw-task[data-task-id="${CSS.escape(String(task.id))}"]`);
+        addFilesRow(row, task.files);
+      }
+      for (const mark of lesson.marks || []) {
+        const row = list.querySelector(`.dl-mark[data-mark-id="${CSS.escape(String(mark.id))}"]`);
+        addFilesRow(row, mark.files);
+      }
+    }
+  }
+}
+
+/** Добавляет строку с файлами в карточку задания или оценки. */
+function addFilesRow(el, files) {
+  if (!el || !files || !files.length) return;
+  const row = el.closest(".hw-task, .dl-mark-wrap");
+  if (!row || row.querySelector(".hw-files")) return;
+  const html = files.map((file) => fileHtml(file)).filter(Boolean).join("");
+  if (!html) return;
+  const block = `<div class="hw-files">${html}</div>`;
+  const details = row.querySelector(".hw-details, .dl-mark-details");
+  if (details) details.insertAdjacentHTML("beforebegin", block);
+  else row.insertAdjacentHTML("beforeend", block);
 }
 
 function renderLesson(lesson, date) {
@@ -183,6 +251,44 @@ function uniqueTasks(tasks) {
   return result;
 }
 
+/**
+ * Собирает текст задания для копирования: само задание, комментарий
+ * учителя, ссылки и имена файлов.
+ *
+ * Подробности берём из кэша (их сервер уже загрузил заранее), поэтому
+ * копирование обычно мгновенное и не ходит в сеть.
+ */
+async function copyHomework(taskId, text) {
+  const parts = [];
+  if (text) parts.push(text);
+  const links = [];
+  const files = [];
+
+  if (taskId) {
+    try {
+      const data = await loadDetails(taskId);
+      (data.details || []).forEach((item) => {
+        const value = String(item || "").trim();
+        if (value) parts.push(value);
+      });
+      (data.links || []).forEach((link) => {
+        const url = typeof link === "string" ? link : String((link && link.url) || "");
+        if (!url) return;
+        const already = parts.some((part) => part.includes(url));
+        if (!already) links.push(url);
+      });
+      (data.files || []).forEach((file) => {
+        const name = typeof file === "string" ? file : String((file && file.name) || "");
+        if (name) files.push(`📎 ${name}`);
+      });
+    } catch (_) {
+      // Подробности недоступны — копируем то, что уже видно.
+    }
+  }
+
+  return copyText([...parts, ...links, ...files].join("\n"));
+}
+
 function renderTasks(tasks, date, lessonNumber) {
   return `
     <div class="dl-hw">
@@ -194,15 +300,21 @@ function renderTasks(tasks, date, lessonNumber) {
             ? `data-task-id="${escapeHtml(task.id)}" role="button" tabindex="0" aria-expanded="false"`
             : "";
           const isNew = isNewHomework(date, lessonNumber, task);
+          const links = linksHtml(task.links, task.text);
+          const files = (task.files || []).map((file) => fileHtml(file)).filter(Boolean).join("");
           return `
             <div class="hw-task ${hasId ? "is-clickable" : ""} ${isNew ? "is-new" : ""}"
                  ${hasId ? `data-task-id="${escapeHtml(task.id)}"` : ""}>
               <div class="hw-task-head" ${attrs}>
-                <span class="hw-task-text">${escapeHtml(task.text)}</span>
+                <span class="hw-task-text">${linkifyHtml(task.text)}</span>
                 ${isNew ? `<span class="new-badge">новое</span>` : ""}
                 ${task.type ? `<span class="hw-type">${escapeHtml(task.type)}</span>` : ""}
+                <button class="hw-copy" type="button" title="Скопировать задание"
+                        aria-label="Скопировать задание">⧉</button>
                 ${hasId ? `<span class="hw-chevron" aria-hidden="true">›</span>` : ""}
               </div>
+              ${links ? `<div class="hw-links">${links}</div>` : ""}
+              ${files ? `<div class="hw-files">${files}</div>` : ""}
               ${hasId ? `<div class="hw-details" hidden></div>` : ""}
             </div>
           `;
@@ -228,16 +340,18 @@ function renderMarks(marks, subjectName) {
           : "";
         // Тема работы — это и есть «за что» поставили оценку.
         const label = mark.topic || mark.type || "Оценка";
+        const files = (mark.files || []).map((file) => fileHtml(file)).filter(Boolean).join("");
         return `
           <div class="dl-mark-wrap">
             <div class="dl-mark ${isNew ? "is-new" : ""} ${hasId ? "is-clickable" : ""}"
                  ${attrs} title="${escapeHtml(title)}">
               <span class="mark-value ${markCls(mark.value)}">${escapeHtml(mark.value)}</span>
               ${weight}
-              <span class="dl-mark-type">${escapeHtml(label)}</span>
+              <span class="dl-mark-type">${linkifyHtml(label)}</span>
               ${isNew ? `<span class="new-dot" title="Новая оценка"></span>` : ""}
               ${hasId ? `<span class="hw-chevron" aria-hidden="true">›</span>` : ""}
             </div>
+            ${files ? `<div class="hw-files">${files}</div>` : ""}
             ${hasId ? `<div class="dl-mark-details" hidden></div>` : ""}
           </div>
         `;
