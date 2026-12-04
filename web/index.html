@@ -44,6 +44,7 @@
   <button class="tab" type="button" data-tab="new" role="tab">Новое</button>
   <button class="tab" type="button" data-tab="homework" role="tab">ДЗ на завтра</button>
   <button class="tab" type="button" data-tab="diary" role="tab">Дневник</button>
+  <button class="tab" type="button" data-tab="files" role="tab">Файлы</button>
   <button class="tab" type="button" data-tab="schedule" role="tab">Расписание</button>
   <button class="tab" type="button" data-tab="grades" role="tab">Успеваемость</button>
   <button class="tab" type="button" data-tab="analytics" role="tab">Аналитика</button>
@@ -105,6 +106,18 @@
       </div>
     </div>
     <div id="diary-list" class="list"></div>
+  </section>
+
+  <section class="panel" data-panel="files">
+    <div class="panel-head">
+      <div><h2>Файлы заданий</h2><p class="subtle" id="files-status">Загрузка…</p></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button id="files-scan" class="btn btn-outline" type="button">Сканировать</button>
+        <button id="files-refresh" class="btn btn-outline" type="button">Обновить</button>
+        <button id="files-folder" class="btn btn-outline" type="button" hidden>Открыть папку</button>
+      </div>
+    </div>
+    <div id="files-list" class="list"></div>
   </section>
 
   <section class="panel" data-panel="schedule">
@@ -227,6 +240,7 @@
             <label><input type="checkbox" class="tab-toggle" value="new" checked> Новое</label>
             <label><input type="checkbox" class="tab-toggle" value="homework" checked> ДЗ на завтра</label>
             <label><input type="checkbox" class="tab-toggle" value="diary" checked> Дневник</label>
+            <label><input type="checkbox" class="tab-toggle" value="files" checked> Файлы</label>
             <label><input type="checkbox" class="tab-toggle" value="schedule" checked> Расписание</label>
             <label><input type="checkbox" class="tab-toggle" value="grades" checked> Успеваемость</label>
             <label><input type="checkbox" class="tab-toggle" value="analytics" checked> Аналитика</label>

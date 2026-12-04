@@ -67,3 +67,26 @@ export const preloadDiary = (weeks = 2) =>
   fetchJson(`/api/diary/preload?weeks=${encodeURIComponent(weeks)}`);
 
 export const postRefresh = () => fetch("/api/refresh", { method: "POST" }).catch(() => null);
+
+/* --- Файлы заданий --- */
+
+const jsonPost = (url, body) => fetchJson(url, {
+  method: "POST",
+  headers: { Accept: "application/json", "Content-Type": "application/json" },
+  body: JSON.stringify(body || {}),
+});
+
+/** Все файлы, найденные в заданиях: имя, предмет, дата, адрес. */
+export const getFiles = () => fetchJson("/api/files");
+
+/** Фоновое сканирование: сервер догружает подробности заданий и ищет вложения. */
+export const scanFiles = () => jsonPost("/api/files/scan");
+
+/** Сохраняет файл на диск: ПК — «Загрузки\Дневник», Android — «Загрузки» телефона. */
+export const saveFile = (guid, name) => jsonPost(`/api/attachment/${encodeURIComponent(guid)}/save`, { name });
+
+/** Открывает файл в системном браузере. */
+export const openFile = (guid, name) => jsonPost("/api/files/open", { guid, name });
+
+/** Открывает папку с сохранёнными файлами (есть только на ПК). */
+export const openFilesFolder = () => jsonPost("/api/files/open-folder");

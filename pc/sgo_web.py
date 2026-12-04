@@ -1227,6 +1227,219 @@ def clear_details_cache() -> None:
         _details_cache.clear()
 
 
+# --- Файлы заданий: список, сканирование и сохранение ---
+# Список файлов собирается из кэша подробностей: в самом списке дня
+# «Сетевой город» вложений не отдаёт, они лежат в student/diary/assigns/{id}.
+FILES_SCAN_LIMIT = 400     # сколько заданий догружать за один запуск
+FILES_SCAN_PAUSE = 0.15    # пауза между запросами к СГО
+_files_scan_lock = threading.Lock()
+_files_scan_state: Dict[str, Any] = {
+    "running": False, "done": 0, "total": 0, "found": 0, "error": "",
+}
+
+
+def downloads_dir(create: bool = False) -> Path:
+    """Папка для скачанных файлов: «Загрузки\\Дневник»."""
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    base = Path(home) / "Downloads"
+    if not base.exists():
+        base = Path(home)
+    folder = base / "Дневник"
+    if create:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    return folder
+
+
+def safe_file_name(name: str) -> str:
+    """Имя файла без путей и запрещённых символов."""
+    raw = str(name or "").strip() or "file"
+    raw = raw.replace("\\", "_").replace("/", "_")
+    raw = re.sub(r'[\x00-\x1f<>:"|?*]', "_", raw)
+    raw = raw.strip(". ")
+    return raw[:120] or "file"
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    """Не перетираем одноимённые файлы: «ДЗ.pdf» → «ДЗ (2).pdf»."""
+    stem, ext = os.path.splitext(name)
+    candidate = folder / name
+    counter = 2
+    while candidate.exists():
+        candidate = folder / f"{stem} ({counter}){ext}"
+        counter += 1
+    return candidate
+
+
+def known_files() -> List[Dict[str, Any]]:
+    """Все найденные файлы заданий с контекстом: дата, предмет, задание."""
+    now = time.time()
+    with _details_cache_lock:
+        entries = [(aid, payload) for aid, (stamp, payload) in _details_cache.items()
+                   if (now - stamp) < DETAILS_CACHE_TTL]
+
+    result: List[Dict[str, Any]] = []
+    for aid, payload in entries:
+        for item in payload.get("files") or []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "")
+            if not url:
+                continue
+            result.append({
+                "id": aid,
+                "name": str(item.get("name") or "Файл"),
+                "url": url,
+                "subject": str(payload.get("subject") or ""),
+                "date": str(payload.get("date") or ""),
+                "topic": str(payload.get("topic") or ""),
+            })
+    # Свежие сверху: так нужные файлы всегда под рукой.
+    result.sort(key=lambda item: (item.get("date") or "", item.get("subject") or ""), reverse=True)
+    return result
+
+
+def _pending_assignment_ids() -> List[int]:
+    """Задания из загруженных недель, у которых ещё нет подробностей."""
+    ids: List[int] = []
+    with _diary_cache_lock:
+        weeks = list(_diary_cache.values())
+    for week in weeks:
+        for day in week.get("days") or []:
+            for lesson in day.get("lessons") or []:
+                for item in list(lesson.get("tasks") or []) + list(lesson.get("marks") or []):
+                    try:
+                        aid = int(item.get("id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if aid > 0:
+                        ids.append(aid)
+    with _details_cache_lock:
+        cached = set(_details_cache.keys())
+    seen = set()
+    result = []
+    for aid in ids:
+        if aid in cached or aid in seen:
+            continue
+        seen.add(aid)
+        result.append(aid)
+    return result
+
+
+def scan_files(state: AppState) -> bool:
+    """Запускает фоновое сканирование подробностей заданий. True — если уже шло."""
+    global _files_scan_state
+    with _files_scan_lock:
+        if _files_scan_state.get("running"):
+            return False
+        pending = _pending_assignment_ids()[:FILES_SCAN_LIMIT]
+        with _diary_cache_lock:
+            has_weeks = bool(_diary_cache)
+        if not pending and has_weeks:
+            # Все задания загруженных недель уже проверены.
+            _files_scan_state = {"running": False, "done": 0, "total": 0,
+                                 "found": len(known_files()), "error": ""}
+            return False
+        _files_scan_state = {"running": True, "done": 0, "total": len(pending),
+                             "found": len(known_files()), "error": ""}
+
+    def worker() -> None:
+        global _files_scan_state
+        done = 0
+        error = ""
+        ids = pending
+        try:
+            if not ids:
+                # Дневник ещё не загружен — подгружаем недели вокруг сегодняшней,
+                # иначе проверять нечего.
+                today = date.today()
+                monday = today - timedelta(days=today.weekday())
+                for offset in range(-2, 3):
+                    target = monday + timedelta(days=7 * offset)
+                    try:
+                        diary_data(state, target.isoformat())
+                    except Exception as exc:
+                        error = str(exc)
+                ids = _pending_assignment_ids()[:FILES_SCAN_LIMIT]
+                with _files_scan_lock:
+                    _files_scan_state["total"] = len(ids)
+
+            for aid in ids:
+                try:
+                    assignment_details(state, aid)
+                except Exception as exc:
+                    error = str(exc)
+                done += 1
+                with _files_scan_lock:
+                    _files_scan_state["done"] = done
+                time.sleep(FILES_SCAN_PAUSE)
+        finally:
+            with _files_scan_lock:
+                _files_scan_state.update({"running": False, "done": done, "total": len(ids),
+                                          "found": len(known_files()), "error": error})
+
+    threading.Thread(target=worker, name="sgo-files-scan", daemon=True).start()
+    return True
+
+
+def files_data(state: AppState) -> Dict[str, Any]:
+    """Список файлов заданий и состояние сканирования."""
+    files = known_files()
+    with _files_scan_lock:
+        scan = dict(_files_scan_state)
+    scan["found"] = len(files)
+    return {
+        "files": files,
+        "count": len(files),
+        "pending": len(_pending_assignment_ids()),
+        "scan": scan,
+    }
+
+
+def save_attachment_file(state: AppState, guid: str, name: str) -> Dict[str, Any]:
+    """Скачивает вложение и сохраняет его на диск."""
+    data, content_type = attachment_bytes(state, guid)
+    folder = downloads_dir(create=True)
+    target = unique_path(folder, safe_file_name(name))
+    target.write_bytes(data)
+    return {
+        "name": target.name,
+        "path": str(target),
+        "folder": str(folder),
+        "size": len(data),
+        "contentType": content_type,
+    }
+
+
+def open_downloads_folder() -> Dict[str, Any]:
+    """Открывает папку с файлами в проводнике (Windows)."""
+    folder = downloads_dir(create=True)
+    opened = False
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+            opened = True
+        else:
+            webbrowser.open(folder.as_uri())
+            opened = True
+    except Exception:
+        opened = False
+    return {"ok": opened, "folder": str(folder)}
+
+
+def open_attachment_url(guid: str, name: str, port: int) -> Dict[str, Any]:
+    """Открывает файл в системном браузере по локальному адресу."""
+    url = f"http://127.0.0.1:{port}/api/attachment/{guid}?name={quote(str(name or 'file'))}"
+    try:
+        webbrowser.open(url)
+        opened = True
+    except Exception:
+        opened = False
+    return {"ok": opened, "url": url}
+
+
 # --- Картинка главного экрана ---
 HOME_IMAGE_MAX_BYTES = 12 * 1024 * 1024
 
@@ -1459,6 +1672,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_bytes(data, str(info.get("mime") or "image/jpeg"))
             elif path == "/api/ping":
                 self._send_json({"ok": True, "time": datetime.now().isoformat(timespec="seconds")})
+            elif path == "/api/files":
+                self._send_json({"ok": True, **files_data(self.state)})
             elif path == "/api/assignment/preload":
                 # Заранее грузим подробности заданий — отвечаем сразу.
                 raw_ids = (query.get("ids") or [""])[0]
@@ -1628,6 +1843,56 @@ class ApiHandler(BaseHTTPRequestHandler):
                 info = save_home_image(str(payload.get("data") or ""))
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True, **info})
+            return
+        if path == "/api/files/scan":
+            # Фоновое сканирование: сервер догружает подробности заданий
+            # и находит вложения. Отвечаем сразу, результат смотрим в /api/files.
+            self._read_body_silent()
+            started = scan_files(self.state)
+            with _files_scan_lock:
+                scan = dict(_files_scan_state)
+            self._send_json({"ok": True, "started": started, "scan": scan})
+            return
+        if path == "/api/files/open-folder":
+            self._read_body_silent()
+            self._send_json(open_downloads_folder())
+            return
+        if path == "/api/files/open":
+            try:
+                payload = self._read_payload()
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            guid = str(payload.get("guid") or "").strip()
+            name = str(payload.get("name") or "file").strip()
+            if len(guid) < 20:
+                self._send_json({"ok": False, "error": "Некорректный идентификатор файла"}, 400)
+                return
+            port = 8080
+            try:
+                port = int(self.server.server_address[1])
+            except Exception:
+                pass
+            self._send_json(open_attachment_url(guid, name, port))
+            return
+        if path.startswith("/api/attachment/") and path.endswith("/save"):
+            # Сохранение файла на диск: /api/attachment/{guid}/save?name=…
+            try:
+                payload = self._read_payload()
+            except ValueError:
+                payload = {}
+            guid = path[len("/api/attachment/"):-len("/save")].strip()
+            query = parse_qs(urlparse(self.path).query)
+            name = str(payload.get("name") or (query.get("name") or ["file"])[0]).strip()
+            if len(guid) < 20:
+                self._send_json({"ok": False, "error": "Некорректный идентификатор файла"}, 400)
+                return
+            try:
+                info = save_attachment_file(self.state, guid, name)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Не удалось сохранить файл: {exc}"}, 502)
                 return
             self._send_json({"ok": True, **info})
             return

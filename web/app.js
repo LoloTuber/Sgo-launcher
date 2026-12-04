@@ -17,6 +17,7 @@ import { renderCalculator, restoreCalcState, clearCalcState } from './js/views/c
 import { renderAnalytics } from './js/views/analytics.js';
 import { renderHome, updateHomeLive, setHomeEditMode, isHomeEditMode } from './js/views/home.js';
 import { renderModuleList, resetModuleLayout, bindGridColumns } from './js/views/homeLayout.js';
+import { loadFiles, initFiles } from './js/views/files.js';
 
 // --- Безопасный localStorage ---
 // В приватном режиме / при жёстких настройках браузера доступ может бросать
@@ -1561,6 +1562,7 @@ function selectTab(name) {
   if (name === "grades" || name === "attendance" || name === "calc" || name === "analytics") loadGrades();
   if (name === "results") loadResults();
   if (name === "diary" && !state.diary) loadDiary();
+  if (name === "files") loadFiles();
   if (name === "schedule" && !state.schedule) loadSchedule();
   if (name === "schedule") updateScheduleStatus();
 
@@ -1728,6 +1730,7 @@ function init() {
   if (newReadButton) newReadButton.addEventListener("click", markEverythingRead);
 
   initNewTab();
+  initFiles();
 
   document.querySelector("#tabs").addEventListener("click", (e) => {
     const tab = e.target.closest(".tab");

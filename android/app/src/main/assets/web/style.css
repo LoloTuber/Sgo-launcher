@@ -2000,3 +2000,20 @@ body.dark-theme .module-height-reset:hover { background: var(--green-100); }
 .module-move-btn:hover:not(:disabled) { border-color: var(--green-500, #2f9e63); color: var(--green-600, #146c43); }
 .module-move-btn:disabled { opacity: 0.35; cursor: default; }
 
+
+/* ---------------- Файлы заданий ---------------- */
+/* Список вложений: группы по дате, в каждой строке — имя, контекст и действия. */
+.file-group { display: flex; flex-direction: column; gap: 8px; }
+.file-group + .file-group { margin-top: 14px; }
+.file-group-title { margin: 0; font-size: 12.5px; color: var(--ink-soft); font-weight: 700; }
+.file-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--white); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 9px 12px; box-shadow: var(--shadow); flex-wrap: wrap;
+}
+.file-row-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.file-row-icon { font-size: 20px; line-height: 1; flex: none; }
+.file-row-text { min-width: 0; }
+.file-row-name { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.file-row-meta { font-size: 12px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.file-row-actions { display: flex; gap: 6px; flex-wrap: wrap; }

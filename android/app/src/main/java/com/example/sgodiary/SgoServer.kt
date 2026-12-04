@@ -94,6 +94,35 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
             .put("updated", updated).put("size", file.length())
     }
 
+    /** Тело POST-запроса строкой (пустая строка, если тела нет). */
+    private fun readPostBody(session: IHTTPSession): String {
+        return try {
+            val contentLength = session.headers["content-length"]?.toIntOrNull() ?: 0
+            if (contentLength <= 0) return ""
+            val buffer = ByteArray(contentLength)
+            var readTotal = 0
+            while (readTotal < contentLength) {
+                val n = session.inputStream.read(buffer, readTotal, contentLength - readTotal)
+                if (n <= 0) break
+                readTotal += n
+            }
+            String(buffer, 0, readTotal, Charsets.UTF_8)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** Тело POST-запроса как JSON (пустой объект, если разобрать не удалось). */
+    private fun readPostJson(session: IHTTPSession): JSONObject {
+        val body = readPostBody(session)
+        if (body.isBlank()) return JSONObject()
+        return try {
+            JSONObject(body)
+        } catch (e: Exception) {
+            JSONObject()
+        }
+    }
+
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri
         val method = session.method
@@ -261,6 +290,96 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
                     put("school", prefs.getString("school", "") ?: "")
                 }
                 return newFixedLengthResponse(Response.Status.OK, "application/json", about.toString())
+            }
+
+            // --- Файлы заданий: список, сканирование, открытие и сохранение ---
+            if (uri == "/api/files") {
+                val files = client.knownFiles()
+                val payload = JSONObject().apply {
+                    put("ok", true)
+                    put("files", files)
+                    put("count", files.length())
+                    put("pending", client.pendingAssignmentIds().size)
+                    put("scan", JSONObject().apply {
+                        put("running", FilesScan.running)
+                        put("done", FilesScan.done)
+                        put("total", FilesScan.total)
+                        put("found", files.length())
+                        put("error", FilesScan.error)
+                    })
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", payload.toString())
+            }
+
+            if (uri == "/api/files/scan" && method == Method.POST) {
+                // Фоновое сканирование: отвечаем сразу, результат смотрим в /api/files.
+                val started = client.startFilesScan { relogin() }
+                val payload = JSONObject().apply {
+                    put("ok", true)
+                    put("started", started)
+                    put("scan", JSONObject().apply {
+                        put("running", FilesScan.running)
+                        put("done", FilesScan.done)
+                        put("total", FilesScan.total)
+                        put("found", client.knownFiles().length())
+                        put("error", FilesScan.error)
+                    })
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", payload.toString())
+            }
+
+            if (uri == "/api/files/open" && method == Method.POST) {
+                val json = readPostJson(session)
+                val guid = json.optString("guid", "")
+                val name = json.optString("name", "file")
+                if (guid.length < 20) {
+                    return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
+                        "{\"ok\":false, \"error\":\"Некорректный идентификатор файла\"}")
+                }
+                val ok = openAttachmentInBrowser(context, guid, name)
+                return newFixedLengthResponse(Response.Status.OK, "application/json",
+                    JSONObject().put("ok", ok).toString())
+            }
+
+            if (uri == "/api/files/open-folder" && method == Method.POST) {
+                // На Android папку «Загрузки» открывает сам файловый менеджер.
+                val payload = JSONObject().apply {
+                    put("ok", false)
+                    put("folder", "Загрузки/Дневник")
+                    put("error", "На Android папку открывает файловый менеджер")
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", payload.toString())
+            }
+
+            // Сохранение файла на диск: /api/attachment/{guid}/save
+            if (uri.startsWith("/api/attachment/") && uri.endsWith("/save")) {
+                val guid = uri.removePrefix("/api/attachment/").removeSuffix("/save")
+                if (guid.length < 20) {
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json",
+                        "{\"ok\":false, \"error\":\"Некорректный идентификатор файла\"}")
+                }
+                val json = readPostJson(session)
+                val name = json.optString("name", "").ifEmpty {
+                    query["name"]?.firstOrNull() ?: "file"
+                }
+                return try {
+                    val (bytes, contentType) = retryOnAuth { client.downloadAttachment(guid) }
+                    val (path, folder) = saveAttachmentToDownloads(context, bytes, name)
+                    val payload = JSONObject().apply {
+                        put("ok", true)
+                        put("name", safeFileName(name))
+                        put("path", path)
+                        put("folder", folder)
+                        put("size", bytes.size)
+                        put("contentType", contentType)
+                    }
+                    newFixedLengthResponse(Response.Status.OK, "application/json", payload.toString())
+                } catch (e: Exception) {
+                    Log.w("SGO_SERVER", "Не удалось сохранить файл: ${e.message}", e)
+                    newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "application/json",
+                        JSONObject().put("ok", false)
+                            .put("error", e.message ?: "Не удалось сохранить файл").toString())
+                }
             }
 
             // Файл, прикреплённый к заданию: отдаём браузеру как есть.
