@@ -56,6 +56,12 @@ function renderStatus(data) {
     box.classList.remove("is-error");
     return;
   }
+  if (scan.error) {
+    // Сканирование оборвалось ошибкой — говорим об этом прямо.
+    box.textContent = `Не удалось проверить все задания: ${scan.error}`;
+    box.classList.add("is-error");
+    return;
+  }
   if (count) {
     box.textContent = pending
       ? `Найдено файлов: ${count}. Не проверено заданий: ${pending}`
