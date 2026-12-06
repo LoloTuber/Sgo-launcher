@@ -18,6 +18,7 @@ import { renderAnalytics } from './js/views/analytics.js';
 import { renderHome, updateHomeLive, setHomeEditMode, isHomeEditMode } from './js/views/home.js';
 import { renderModuleList, resetModuleLayout, bindGridColumns } from './js/views/homeLayout.js';
 import { loadFiles, initFiles } from './js/views/files.js';
+import { applyTabOrder, initTabOrder } from './js/tabOrder.js';
 
 // --- Безопасный localStorage ---
 // В приватном режиме / при жёстких настройках браузера доступ может бросать
@@ -605,6 +606,10 @@ function initSettings() {
       }
     });
   }
+
+  // Порядок вкладок: применяем сохранённый и готовим список в настройках.
+  applyTabOrder();
+  initTabOrder();
 
   const toggles = Array.from(document.querySelectorAll(".tab-toggle"));
   let hiddenTabs = [];
