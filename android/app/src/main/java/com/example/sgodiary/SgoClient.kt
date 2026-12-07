@@ -6,7 +6,6 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.logging.HttpLoggingInterceptor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.Charset
@@ -37,12 +36,15 @@ class AuthExpiredException : Exception("AUTH_EXPIRED")
  */
 class SgoClient {
     private val cookieJar = SimpleCookieJar()
-    private val logging = HttpLoggingInterceptor { message -> Log.d("SGO_HTTP", message) }
-        .apply { level = HttpLoggingInterceptor.Level.BODY }
+
+    // Логирования HTTP здесь нет намеренно. Логгер OkHttp писал бы в logcat
+    // тела ответов, заголовок Set-Cookie с сессионной cookie СГО и токен
+    // доступа — то есть учётные данные школьного портала. Для отладки
+    // запросов логгер можно временно вернуть локально, но в сборку,
+    // которую получает пользователь, он попадать не должен.
 
     internal val client = OkHttpClient.Builder()
         .cookieJar(cookieJar)
-        .addInterceptor(logging)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
@@ -155,7 +157,7 @@ class SgoClient {
             val metaBody = metaRes.body?.string() ?: "{}"
             val metaJson = JSONObject(metaBody)
             val salt = metaJson.optString("salt")
-            Log.i("SGO_LOGIN", "getdata: http=${metaRes.code}, salt='$salt'")
+            Log.i("SGO_LOGIN", "getdata: http=${metaRes.code}")
             if (salt.isEmpty()) return false
 
             val md5 = MessageDigest.getInstance("MD5")
@@ -173,7 +175,7 @@ class SgoClient {
                 if (key != "salt") formBuilder.add(key, metaJson.optString(key))
             }
 
-            Log.i("SGO_LOGIN", "Отправка формы: un='$loginStr' (len=${loginStr.length}), passLen=${passStr.length}")
+            Log.i("SGO_LOGIN", "Форма входа отправлена")
             val loginRes = client.newCall(getBuilder(baseUrl + "login").post(formBuilder.build()).build()).execute()
             val loginBody = loginRes.body?.string() ?: ""
             Log.i("SGO_LOGIN", "Ответ от СГО: http=${loginRes.code}")

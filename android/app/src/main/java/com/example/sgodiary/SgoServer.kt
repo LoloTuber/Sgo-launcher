@@ -27,7 +27,7 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
         if (savedLogin != null && savedPass != null) {
             Thread {
                 try {
-                    Log.i("SGO_SERVER", "Автовход для $savedLogin...")
+                    Log.i("SGO_SERVER", "Автовход в СГО...")
                     client.login(savedLogin, savedPass, savedSchool!!)
                 } finally {
                     autoLoginDone.countDown()

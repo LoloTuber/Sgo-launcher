@@ -48,7 +48,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.10.1")
 
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+    // Логгер HTTP-обмена намеренно не подключаем: он писал бы в logcat
+    // сессионную cookie и токен СГО.
 
     implementation("org.jsoup:jsoup:1.17.2") // <--- ДОБАВИТЬ
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
