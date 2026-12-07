@@ -131,7 +131,9 @@ private fun SgoClient.buildResultsFromParsed(
         if (final != null) finalsPresent++
 
         if (i == 0) {
-            Log.i("SGO_RESULTS", "first '$name': termAvg=$rawTermAvg, computedAvg=$computedAvg, final=$final, marksCount=$marksCount, ownAvg=$ownAverage")
+            // Название предмета в журнал не пишем — числа оставляем:
+            // по ним видно, как считается средний балл.
+            Log.i("SGO_RESULTS", "first: termAvg=$rawTermAvg, computedAvg=$computedAvg, final=$final, marksCount=$marksCount, ownAvg=$ownAverage")
         }
 
         // yearMode: показываем только если в отчёте есть year-колонка.

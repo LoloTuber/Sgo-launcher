@@ -127,7 +127,7 @@ private fun SgoClient.getStudentTotalHtmlOnce(termId: String?): String? {
         val message = try {
             JSONObject(body).optString("message")
         } catch (e: Exception) { "" }
-        Log.w("SGO_REPORT", "СГО не отдал отчёт: ${body.take(200)}")
+        Log.w("SGO_REPORT", "СГО не отдал отчёт: ${message.ifEmpty { "без описания" }}")
         throw IllegalStateException(
             if (message.isNotEmpty()) "СГО не отдал отчёт: $message" else "СГО не отдал отчёт"
         )
@@ -170,7 +170,8 @@ private fun SgoClient.awaitReportFile(taskId: Int, queueKey: String): String? {
                             latch.countDown()
                         }
                         "error" -> {
-                            Log.w("SGO_REPORT", "queue error: $json")
+                            val errText = json.optJSONArray("arguments")?.optString(0).orEmpty()
+                            Log.w("SGO_REPORT", "queue error: ${errText.take(200)}")
                             latch.countDown()
                         }
                     }
@@ -244,7 +245,7 @@ internal fun SgoClient.parseReportHtml(html: String): String {
     val doc = Jsoup.parse(html)
     val table = doc.select("table.table-print").firstOrNull()
     if (table == null) {
-        Log.w("SGO_REPORT", "table.table-print NOT FOUND. HTML preview: ${html.take(600)}")
+        Log.w("SGO_REPORT", "table.table-print NOT FOUND (html.len=${html.length})")
         return "{\"ok\":false, \"error\":\"Таблица не найдена\"}"
     }
     val rows = table.select("tr")
@@ -312,17 +313,15 @@ internal fun SgoClient.parseReportHtml(html: String): String {
 
         val tailStart = 1 + dates.size
 
-        // Диагностика: показываем ВСЕ хвостовые колонки первой строки —
-        // так видно, есть ли там колонка «годовая».
+        // Диагностика: показываем, сколько хвостовых колонок у первой строки —
+        // так видно, есть ли там колонка «годовая». Значения ячеек (оценки) и
+        // название предмета в журнал не пишем: там не должно быть личных данных.
         if (!diagPrinted) {
             diagPrinted = true
-            val tailCells = (tailStart until cells.size).joinToString(" | ") {
-                "[$it]='${cells[it].text().trim()}'"
-            }
             Log.i(
                 "SGO_REPORT",
-                "row '$subjectName': cells=${cells.size}, dates=${dates.size}, " +
-                        "tailStart=$tailStart, tails=[$tailCells]"
+                "row: cells=${cells.size}, dates=${dates.size}, " +
+                        "tailStart=$tailStart, tailCols=${cells.size - tailStart}"
             )
         }
 
@@ -430,8 +429,7 @@ internal fun SgoClient.parseReportHtml(html: String): String {
     Log.i(
         "SGO_REPORT",
         "parseReportHtml OK: subjects=${subjsArr.length()}, days=${dates.size}, " +
-                "term='${response.optString("term")}', tails=${tailsMap.size} " +
-                "(${tailsMap.keys.take(3).joinToString(", ")})"
+                "term='${response.optString("term")}', tails=${tailsMap.size}"
     )
 
     return response.toString()
