@@ -1509,7 +1509,7 @@ body.dark-theme .today-now.is-done { background: #2a2a2a; border-color: #444; }
 body.dark-theme .today-now.is-done strong { color: #a0a0a0; }
 body.dark-theme .today-lesson { background: var(--green-50); }
 body.dark-theme .today-lesson.is-current { background: var(--green-100); }
-body.dark-theme .today-lesson-num { background: var(--green-200); color: var(--green-900); }
+body.dark-theme .today-lesson-num { background: var(--green-200); color: var(--green-800); }
 body.dark-theme .today-note,
 body.dark-theme .today-hw-task { background: var(--green-100); border-color: var(--line); }
 body.dark-theme .today-note { color: var(--green-800); }
