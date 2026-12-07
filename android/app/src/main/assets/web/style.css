@@ -817,7 +817,7 @@ body.dark-theme .skeleton {
 /* --- Тёмная тема (зелёная по умолчанию) --- */
 body.dark-theme {
   --green-50: #121212; --green-100: #1e2e24; --green-200: #2c4636;
-  --green-800: #8cd5b0; --green-700: #6bc696; --white: #1e1e1e;
+  --green-800: #8cd5b0; --green-700: #6bc696; --green-900: #e4f5eb; --white: #1e1e1e;
   --ink: #e0e0e0; --ink-soft: #a0a0a0; --line: #333333;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   --warn-surface: #2a1a1a; --warn-border: #5c3131; --warn-text: #ff8f87;
@@ -1509,7 +1509,7 @@ body.dark-theme .today-now.is-done { background: #2a2a2a; border-color: #444; }
 body.dark-theme .today-now.is-done strong { color: #a0a0a0; }
 body.dark-theme .today-lesson { background: var(--green-50); }
 body.dark-theme .today-lesson.is-current { background: var(--green-100); }
-body.dark-theme .today-lesson-num { background: var(--green-200); color: var(--green-800); }
+body.dark-theme .today-lesson-num { background: var(--green-200); color: var(--green-900); }
 body.dark-theme .today-note,
 body.dark-theme .today-hw-task { background: var(--green-100); border-color: var(--line); }
 body.dark-theme .today-note { color: var(--green-800); }
