@@ -1238,12 +1238,54 @@ _files_scan_state: Dict[str, Any] = {
 }
 
 
+# Идентификатор системной папки «Загрузки» (Downloads Known Folder GUID).
+_DOWNLOADS_GUID = "{374DE290-123F-4565-9164-39C4925E467B}"
+
+
+def _downloads_from_registry() -> List[Path]:
+    """Настоящая папка «Загрузки» — по данным реестра Windows.
+
+    Пользователь может перенести «Загрузки» на другой диск: тогда в профиле
+    её не остаётся, а путь хранится в реестре. Без этого файлы сохранялись бы
+    в несуществующей (или чужой) папке.
+    """
+    if platform.system() != "Windows":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+
+    found: List[Path] = []
+    for subkey in ("User Shell Folders", "Shell Folders"):
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\" + subkey,
+            ) as key:
+                raw, _ = winreg.QueryValueEx(key, _DOWNLOADS_GUID)
+        except OSError:
+            continue
+        text = os.path.expandvars(str(raw or "")).strip()
+        if not text:
+            continue
+        candidate = Path(text)
+        if candidate.is_dir() and candidate not in found:
+            found.append(candidate)
+    return found
+
+
 def downloads_dir(create: bool = False) -> Path:
-    """Папка для скачанных файлов: «Загрузки\\Дневник»."""
-    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-    base = Path(home) / "Downloads"
+    """Папка для скачанных файлов: «Загрузки\\Дневник».
+
+    Путь «Загрузки» берётся из реестра Windows, поэтому учитывается его
+    перенос на другой диск.
+    """
+    home = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
+    registry_dirs = _downloads_from_registry()
+    base = registry_dirs[0] if registry_dirs else (home / "Downloads")
     if not base.exists():
-        base = Path(home)
+        base = home
     folder = base / "Дневник"
     if create:
         try:
