@@ -25,8 +25,8 @@ internal const val TERM_PERIODS_CACHE_TTL = 30 * 60 * 1000L
 internal const val HOME_IMAGE_MAX_BYTES = 12 * 1024 * 1024
 
 /** Версия приложения: показывается в служебном режиме. */
-internal const val APP_VERSION = "1.5.1"
-internal const val APP_BUILD = "2026-12-07"
+internal const val APP_VERSION = "1.6"
+internal const val APP_BUILD = "2026-12-10"
 
 internal val WEEKDAYS = arrayOf(
     "воскресенье", "понедельник", "вторник", "среда",

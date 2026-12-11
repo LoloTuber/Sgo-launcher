@@ -20,6 +20,17 @@ except ImportError:
 DEFAULT_URL = "https://sgo.volganet.ru"
 CONFIG_NAME = "sgo_config.json"
 
+# --- Доверенные сертификаты ---
+# Школьные порталы «Сетевого города» отдают сертификат, подписанный
+# российским удостоверяющим центром (Минцифры). Его корневой сертификат
+# не входит ни в хранилище Windows, ни в стандартный bundle Python — без
+# него приложение не может войти в дневник. Поэтому сертификат едет
+# вместе с приложением, и мы доверяем ему явно.
+CA_CERT_NAMES = (
+    "russian_trusted_root_ca.pem",
+    "russian_trusted_sub_ca_2024.pem",
+)
+
 
 class SgoError(RuntimeError):
     """Понятная человеку ошибка."""
@@ -52,6 +63,62 @@ def config_dir() -> Path:
 def config_path() -> Path:
     """Основной путь, куда сохраняется конфиг."""
     return config_dir() / CONFIG_NAME
+
+
+def _app_dir() -> str:
+    """Папка с файлами приложения (в собранном EXE — временная папка)."""
+    try:
+        return sys._MEIPASS  # type: ignore[attr-defined]
+    except Exception:
+        return os.path.dirname(os.path.abspath(__file__))
+
+
+def ca_bundle_path() -> Optional[str]:
+    """Путь к bundle доверенных CA: стандартные плюс корень Минцифры.
+
+    Собирается один раз в папке с данными приложения и пересобирается,
+    только если изменился сам сертификат. None — если файла нет,
+    тогда проверка сертификатов остаётся как обычно.
+    """
+    certs = []
+    for name in CA_CERT_NAMES:
+        path = os.path.join(_app_dir(), "certs", name)
+        if os.path.isfile(path):
+            certs.append(path)
+    if not certs:
+        return None
+
+    try:
+        import certifi
+        base = certifi.where()
+    except Exception:
+        base = None
+
+    target = config_dir() / "cacert.pem"
+    stamp = config_dir() / "cacert.stamp"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        newest = max(os.path.getmtime(path) for path in certs)
+        fresh = False
+        if target.is_file() and stamp.is_file():
+            try:
+                fresh = float(stamp.read_text(encoding="ascii").strip()) >= newest
+            except (OSError, ValueError):
+                fresh = False
+        if not fresh:
+            parts = []
+            if base and os.path.isfile(base):
+                with open(base, encoding="ascii", errors="ignore") as fh:
+                    parts.append(fh.read())
+            for path in certs:
+                with open(path, encoding="ascii", errors="ignore") as fh:
+                    parts.append(fh.read())
+            target.write_text("\n".join(parts), encoding="ascii")
+            stamp.write_text(str(newest), encoding="ascii")
+    except OSError as exc:
+        print(f"! не удалось собрать список доверенных сертификатов: {exc}", file=sys.stderr)
+        return None
+    return str(target)
 
 
 def config_candidates() -> List[Path]:
@@ -112,6 +179,11 @@ class SgoClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
+        # Школьный портал подписан корнем Минцифры: без него проверка
+        # сертификата не проходит и вход в дневник невозможен.
+        bundle = ca_bundle_path()
+        if bundle:
+            self.session.verify = bundle
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
             "Referer": self.base_url + "/",

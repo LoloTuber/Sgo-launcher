@@ -40,8 +40,8 @@ def resource_path(relative_path):
 WEB_ROOT = Path(resource_path("web"))
 
 # Версия приложения: показывается в служебном режиме.
-APP_VERSION = "1.5.1"
-APP_BUILD = "2026-12-07"
+APP_VERSION = "1.6"
+APP_BUILD = "2026-12-10"
 
 _WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 _MONTHS_GENITIVE = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
@@ -60,6 +60,11 @@ _preload_running = False
 DETAILS_CACHE_TTL = 1800  # 30 минут
 _details_cache: Dict[int, tuple] = {}
 _details_cache_lock = threading.Lock()
+# Реестр найденных файлов заданий (id → файлы и контекст).
+# Живёт отдельно от кэша подробностей: кэш протухает через полчаса,
+# а найденные вложения учителя должны оставаться в списке до следующей
+# перепроверки. Заодно сюда попадают обновления: список заменяется целиком.
+_files_registry: Dict[int, Dict[str, Any]] = {}
 # Пауза между принудительными перечитываниями одной недели: чтобы
 # «След. неделя» не превращалась в частые запросы к СГО.
 FORCE_DIARY_COOLDOWN = 60  # секунд
@@ -411,7 +416,7 @@ def homework_data(state: AppState, target: Optional[date] = None) -> Dict[str, A
     }
 
 def _cached_files(assignment_id: Any) -> List[Dict[str, str]]:
-    """Прикреплённые файлы задания из кэша подробностей (если они уже загружены).
+    """Прикреплённые файлы задания из реестра найденных файлов.
 
     Сам список дневника файлов не содержит — «Сетевой город» отдаёт вложения
     только в подробностях задания. Поэтому файлы появляются в дневнике после
@@ -422,10 +427,10 @@ def _cached_files(assignment_id: Any) -> List[Dict[str, str]]:
     except (TypeError, ValueError):
         return []
     with _details_cache_lock:
-        entry = _details_cache.get(key)
-        if not entry or (time.time() - entry[0]) >= DETAILS_CACHE_TTL:
-            return []
-        files = entry[1].get("files") or []
+        entry = _files_registry.get(key)
+    if not entry:
+        return []
+    files = entry.get("files") or []
     result = []
     for item in files:
         if not isinstance(item, dict):
@@ -1100,12 +1105,15 @@ def grades_data(state: AppState, term_id: str = None) -> Dict[str, Any]:
                 "requestedTermId": term_id,
             }
 
-def assignment_details(state: AppState, assignment_id: int) -> Dict[str, Any]:
+def assignment_details(state: AppState, assignment_id: int, force: bool = False) -> Dict[str, Any]:
     # Кэш подробностей: клик по оценке не должен каждый раз ходить в СГО.
-    with _details_cache_lock:
-        entry = _details_cache.get(assignment_id)
-        if entry and (time.time() - entry[0]) < DETAILS_CACHE_TTL:
-            return entry[1]
+    # force=True — перечитываем задание заново: учитель мог изменить
+    # описание или добавить вложение.
+    if not force:
+        with _details_cache_lock:
+            entry = _details_cache.get(assignment_id)
+            if entry and (time.time() - entry[0]) < DETAILS_CACHE_TTL:
+                return entry[1]
 
     with state.lock:
         state.connect()
@@ -1206,6 +1214,14 @@ def assignment_details(state: AppState, assignment_id: int) -> Dict[str, Any]:
 
     with _details_cache_lock:
         _details_cache[assignment_id] = (time.time(), payload)
+        # Реестр найденных файлов: список заменяем целиком, чтобы удалённые
+        # учителем вложения исчезли, а новые появились.
+        _files_registry[assignment_id] = {
+            "files": files,
+            "subject": subject,
+            "date": date_text,
+            "topic": payload["topic"],
+        }
     return payload
 
 
@@ -1222,9 +1238,19 @@ def attachment_bytes(state: AppState, guid: str) -> Tuple[bytes, str]:
 
 
 def clear_details_cache() -> None:
-    """Сбрасывает кэш подробностей заданий."""
+    """Сбрасывает кэш подробностей заданий.
+
+    Реестр найденных файлов при этом остаётся: список вкладки «Файлы»
+    не должен пустеть от того, что кэш протух.
+    """
     with _details_cache_lock:
         _details_cache.clear()
+
+
+def clear_files_registry() -> None:
+    """Сбрасывает реестр найденных файлов — например, при выходе из аккаунта."""
+    with _details_cache_lock:
+        _files_registry.clear()
 
 
 # --- Файлы заданий: список, сканирование и сохранение ---
@@ -1234,7 +1260,7 @@ FILES_SCAN_LIMIT = 400     # сколько заданий догружать з
 FILES_SCAN_PAUSE = 0.15    # пауза между запросами к СГО
 _files_scan_lock = threading.Lock()
 _files_scan_state: Dict[str, Any] = {
-    "running": False, "done": 0, "total": 0, "found": 0, "error": "",
+    "running": False, "done": 0, "total": 0, "found": 0, "error": "", "mode": "scan",
 }
 
 
@@ -1316,15 +1342,17 @@ def unique_path(folder: Path, name: str) -> Path:
 
 
 def known_files() -> List[Dict[str, Any]]:
-    """Все найденные файлы заданий с контекстом: дата, предмет, задание."""
-    now = time.time()
+    """Все найденные файлы заданий с контекстом: дата, предмет, задание.
+
+    Список живёт в реестре найденных файлов, а не в кэше подробностей:
+    кэш протухает через полчаса, а вложения учителя должны остаться на месте.
+    """
     with _details_cache_lock:
-        entries = [(aid, payload) for aid, (stamp, payload) in _details_cache.items()
-                   if (now - stamp) < DETAILS_CACHE_TTL]
+        entries = list(_files_registry.items())
 
     result: List[Dict[str, Any]] = []
-    for aid, payload in entries:
-        for item in payload.get("files") or []:
+    for aid, entry in entries:
+        for item in entry.get("files") or []:
             if not isinstance(item, dict):
                 continue
             url = str(item.get("url") or "")
@@ -1334,21 +1362,38 @@ def known_files() -> List[Dict[str, Any]]:
                 "id": aid,
                 "name": str(item.get("name") or "Файл"),
                 "url": url,
-                "subject": str(payload.get("subject") or ""),
-                "date": str(payload.get("date") or ""),
-                "topic": str(payload.get("topic") or ""),
+                "subject": str(entry.get("subject") or ""),
+                "date": str(entry.get("date") or ""),
+                "topic": str(entry.get("topic") or ""),
             })
     # Свежие сверху: так нужные файлы всегда под рукой.
     result.sort(key=lambda item: (item.get("date") or "", item.get("subject") or ""), reverse=True)
     return result
 
 
-def _pending_assignment_ids() -> List[int]:
-    """Задания из загруженных недель, у которых ещё нет подробностей."""
+def _scan_assignment_ids(refresh: bool = False, week_only: bool = False) -> List[int]:
+    """Задания из загруженных недель, которые нужно проверить.
+
+    refresh=False — только те, у которых подробностей ещё нет.
+    refresh=True — все: так ловим новые вложения и правки учителя.
+    week_only=True — только текущая неделя: её проверяем при обновлении,
+    а полную перепроверку делает кнопка «Обновить» во вкладке «Файлы».
+
+    Недели идут от свежих к старым: обновлённые задания видны сразу.
+    """
     ids: List[int] = []
+    seen = set()
     with _diary_cache_lock:
-        weeks = list(_diary_cache.values())
-    for week in weeks:
+        weeks = list(_diary_cache.items())
+    weeks.sort(key=lambda item: item[0], reverse=True)
+    if week_only:
+        today = date.today()
+        current = (today - timedelta(days=today.weekday())).isoformat()
+        picked = [(key, week) for key, week in weeks if key == current]
+        if not picked and weeks:
+            picked = weeks[:1]
+        weeks = picked
+    for _, week in weeks:
         for day in week.get("days") or []:
             for lesson in day.get("lessons") or []:
                 for item in list(lesson.get("tasks") or []) + list(lesson.get("marks") or []):
@@ -1356,36 +1401,42 @@ def _pending_assignment_ids() -> List[int]:
                         aid = int(item.get("id"))
                     except (TypeError, ValueError):
                         continue
-                    if aid > 0:
-                        ids.append(aid)
+                    if aid <= 0 or aid in seen:
+                        continue
+                    seen.add(aid)
+                    ids.append(aid)
+    if refresh:
+        return ids
     with _details_cache_lock:
         cached = set(_details_cache.keys())
-    seen = set()
-    result = []
-    for aid in ids:
-        if aid in cached or aid in seen:
-            continue
-        seen.add(aid)
-        result.append(aid)
-    return result
+    return [aid for aid in ids if aid not in cached]
 
 
-def scan_files(state: AppState) -> bool:
-    """Запускает фоновое сканирование подробностей заданий. True — если уже шло."""
+def scan_files(state: AppState, refresh: bool = False, week_only: bool = False) -> bool:
+    """Запускает фоновое сканирование подробностей заданий.
+
+    refresh=False — проверяем только те задания, у которых подробностей нет.
+    refresh=True — перепроверяем задания заново: так находятся новые
+    вложения и правки учителя.
+    week_only=True — проверяем только текущую неделю.
+
+    True — если сканирование уже шло (новое не запустили).
+    """
     global _files_scan_state
+    mode = "refresh" if refresh else "scan"
     with _files_scan_lock:
         if _files_scan_state.get("running"):
             return False
-        pending = _pending_assignment_ids()[:FILES_SCAN_LIMIT]
+        pending = _scan_assignment_ids(refresh=refresh, week_only=week_only)[:FILES_SCAN_LIMIT]
         with _diary_cache_lock:
             has_weeks = bool(_diary_cache)
-        if not pending and has_weeks:
+        if not pending and has_weeks and not refresh:
             # Все задания загруженных недель уже проверены.
             _files_scan_state = {"running": False, "done": 0, "total": 0,
-                                 "found": len(known_files()), "error": ""}
+                                 "found": len(known_files()), "error": "", "mode": mode}
             return False
         _files_scan_state = {"running": True, "done": 0, "total": len(pending),
-                             "found": len(known_files()), "error": ""}
+                             "found": len(known_files()), "error": "", "mode": mode}
 
     def worker() -> None:
         global _files_scan_state
@@ -1404,13 +1455,13 @@ def scan_files(state: AppState) -> bool:
                         diary_data(state, target.isoformat())
                     except Exception as exc:
                         error = str(exc)
-                ids = _pending_assignment_ids()[:FILES_SCAN_LIMIT]
+                ids = _scan_assignment_ids(refresh=refresh, week_only=week_only)[:FILES_SCAN_LIMIT]
                 with _files_scan_lock:
                     _files_scan_state["total"] = len(ids)
 
             for aid in ids:
                 try:
-                    assignment_details(state, aid)
+                    assignment_details(state, aid, force=refresh)
                 except Exception as exc:
                     error = str(exc)
                 done += 1
@@ -1435,7 +1486,7 @@ def files_data(state: AppState) -> Dict[str, Any]:
     return {
         "files": files,
         "count": len(files),
-        "pending": len(_pending_assignment_ids()),
+        "pending": len(_scan_assignment_ids()),
         "scan": scan,
     }
 
@@ -1726,7 +1777,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 raw_id = path.rsplit("/", 1)[-1]
                 try: aid = int(raw_id)
                 except ValueError: self._error("Некорректный id задания", 400); return
-                try: self._send_json({"ok": True, **assignment_details(self.state, aid)})
+                # refresh=1 — перечитать задание у СГО: учитель мог изменить
+                # описание или добавить вложение.
+                raw_refresh = (query.get("refresh") or ["0"])[0]
+                force = str(raw_refresh).strip().lower() in ("1", "true", "yes")
+                try: self._send_json({"ok": True, **assignment_details(self.state, aid, force=force)})
                 except Exception as exc: self._send_json({"ok": False, "error": str(exc)}, 502)
             elif path.startswith("/api/attachment/"):
                 guid = path.rsplit("/", 1)[-1]
@@ -1737,8 +1792,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 name = (query.get("name") or ["file"])[0]
                 self._send_attachment(data, content_type, name)
             elif path == "/api/refresh":
+                # Обновление через GET (старый путь): сбрасываем кэши.
                 self.state.reset()
                 clear_diary_cache()
+                scan_files(self.state, refresh=True, week_only=True)
                 self._send_json({"ok": True})
             else: self._serve_static(path)
         except Exception as exc:
@@ -1897,6 +1954,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                 scan = dict(_files_scan_state)
             self._send_json({"ok": True, "started": started, "scan": scan})
             return
+        if path == "/api/files/refresh":
+            # Перепроверка заданий: ловим новые вложения и правки учителя.
+            self._read_body_silent()
+            started = scan_files(self.state, refresh=True)
+            with _files_scan_lock:
+                scan = dict(_files_scan_state)
+            self._send_json({"ok": True, "started": started, "scan": scan})
+            return
         if path == "/api/files/open-folder":
             self._read_body_silent()
             self._send_json(open_downloads_folder())
@@ -2005,6 +2070,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         with self.state.lock:
             self.state.reset()
             self.state.config = {}
+        # Найденные файлы — тоже данные учётной записи: удаляем.
+        clear_files_registry()
         try:
             # Последние данные успеваемости — тоже учётная запись, удаляем.
             path = _grades_cache_path()
@@ -2032,6 +2099,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 reconnected = True
             except Exception as exc:
                 self.log_message("refresh reconnect failed: %s", exc)
+        if reconnected:
+            # Неделя и подробности заданий читаются заново: учитель мог
+            # изменить описание или добавить вложение. Реестр найденных
+            # файлов при этом остаётся — список вкладки «Файлы» не пустеет.
+            clear_diary_cache()
+            # Фоновая перепроверка текущей недели: новые вложения появятся
+            # в списке. Полную перепроверку делает кнопка «Обновить»
+            # во вкладке «Файлы».
+            scan_files(self.state, refresh=True, week_only=True)
         self._send_json({"ok": True, "authenticated": reconnected})
 
     def _handle_quick(self, query: Dict[str, List[str]]) -> None:

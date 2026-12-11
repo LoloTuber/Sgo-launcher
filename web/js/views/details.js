@@ -9,16 +9,16 @@
  */
 
 import { escapeHtml, markCls, formatAverage, fileHtml, linkHtml, linkifyHtml } from '../utils.js';
-import { storageGet, storageSet } from '../storage.js';
+import { storageGet, storageSet, storageRemove } from '../storage.js';
 import * as api from '../api.js';
 
 // Префикс совпадает с общим кэшем приложения (sgo.cache.*) — очистка кэша
 // при выходе из аккаунта затрагивает и подробности.
 const CACHE_PREFIX = "sgo.cache.details.";
 
-// Локальный кэш считаем свежим 6 часов: оценки учителя меняются редко,
-// а сеть в дневнике может быть недоступна.
-const LOCAL_TTL_MS = 6 * 60 * 60 * 1000;
+// Локальный кэш считаем свежим полчаса: учитель может изменить подробности
+// в любой момент, а если сеть недоступна, покажем последнюю сохранённую копию.
+const LOCAL_TTL_MS = 30 * 60 * 1000;
 
 // Кэш в памяти вкладки — на него попадает всё, что уже загрузили.
 const memory = new Map();
@@ -111,23 +111,59 @@ export function renderAssignmentDetails(data, markValue, skipTopic) {
 
 /**
  * Загружает подробности задания: сначала кэш, потом сеть.
+ *
+ * refresh=true — идём в сеть за свежими данными и обновляем кэш:
+ * так видны изменения учителя (описание, вложения).
+ *
  * Ошибки пробрасываются наверх — вызывающий покажет их пользователю.
  */
-export async function loadDetails(id) {
+export async function loadDetails(id, refresh = false) {
   const key = String(id);
   if (!key) throw new Error("Нет идентификатора задания");
-  if (memory.has(key)) return memory.get(key);
+  if (!refresh && memory.has(key)) return memory.get(key);
 
-  const cached = await readLocalCache(key);
-  if (cached) {
-    memory.set(key, cached);
-    return cached;
+  if (!refresh) {
+    const cached = await readLocalCache(key);
+    if (cached) {
+      memory.set(key, cached);
+      return cached;
+    }
   }
 
-  const data = await api.getAssignmentDetails(id);
-  memory.set(key, data);
-  await writeLocalCache(key, data);
-  return data;
+  try {
+    const data = await api.getAssignmentDetails(id, refresh);
+    memory.set(key, data);
+    await writeLocalCache(key, data);
+    return data;
+  } catch (e) {
+    // Сеть недоступна — покажем последнюю сохранённую копию.
+    const stale = await readLocalCache(key, true);
+    if (stale) {
+      memory.set(key, stale);
+      return stale;
+    }
+    throw e;
+  }
+}
+
+/**
+ * Сбрасывает кэш подробностей заданий.
+ *
+ * Нужен после обновления: в кэше лежит старая копия, а учитель мог
+ * изменить описание или добавить вложение.
+ */
+export async function clearDetailsCache() {
+  memory.clear();
+  const keys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(CACHE_PREFIX)) keys.push(key);
+    }
+  } catch (_) { /* localStorage недоступен */ }
+  for (const key of keys) {
+    await storageRemove(key);
+  }
 }
 
 /**
@@ -143,14 +179,18 @@ export function preloadDetails(ids) {
   return api.preloadDetails(list).catch(() => null);
 }
 
-async function readLocalCache(key) {
+/**
+ * Читает локальную копию подробностей.
+ * allowStale=true — отдаём и протухшую (сеть недоступна).
+ */
+async function readLocalCache(key, allowStale = false) {
   try {
     const raw = await storageGet(CACHE_PREFIX + key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !parsed.data) return null;
     const saved = Date.parse(parsed.savedAt || "");
-    if (Number.isFinite(saved) && Date.now() - saved > LOCAL_TTL_MS) return null;
+    if (!allowStale && Number.isFinite(saved) && Date.now() - saved > LOCAL_TTL_MS) return null;
     return parsed.data;
   } catch (_) {
     return null;

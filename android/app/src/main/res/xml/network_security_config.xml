@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Школьные порталы «Сетевого города» отдают сертификат, подписанный
+  российским удостоверяющим центром (Минцифры). Его корневой сертификат
+  не входит в системное хранилище Android, поэтому без него приложение
+  не может войти в дневник: соединение падает с ошибкой проверки
+  сертификата. Добавляем корень Минцифры к системным сертификатам —
+  ровно так же, как это сделано при установке сертификата в систему.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/russian_trusted_root_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

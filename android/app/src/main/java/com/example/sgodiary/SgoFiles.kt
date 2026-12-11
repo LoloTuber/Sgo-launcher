@@ -31,6 +31,8 @@ internal object FilesScan {
     @Volatile var done = 0
     @Volatile var total = 0
     @Volatile var error = ""
+    /** "scan" — ищем новые вложения, "refresh" — перепроверяем все задания. */
+    @Volatile var mode = "scan"
 }
 
 /** Сколько заданий догружать за один запуск сканирования. */
@@ -44,16 +46,14 @@ internal const val FILES_SCAN_PAUSE_MS = 150L
  */
 internal fun SgoClient.knownFiles(): JSONArray {
     val out = JSONArray()
-    val now = System.currentTimeMillis()
-    val entries = synchronized(detailsCache) {
-        detailsCache.filterValues { now - it.first < DETAILS_CACHE_TTL }
-    }
 
     val items = mutableListOf<JSONObject>()
+    // Список живёт в реестре найденных файлов, а не в кэше подробностей:
+    // кэш протухает через полчаса, а вложения учителя должны остаться на месте.
+    val entries = synchronized(filesRegistry) { filesRegistry.map { it.key to it.value } }
     for ((id, entry) in entries) {
         try {
-            val details = JSONObject(entry.second)
-            val files = details.optJSONArray("files") ?: continue
+            val files = entry.optJSONArray("files") ?: continue
             for (i in 0 until files.length()) {
                 val file = files.getJSONObject(i)
                 val url = file.optString("url")
@@ -62,13 +62,13 @@ internal fun SgoClient.knownFiles(): JSONArray {
                     put("id", id)
                     put("name", file.optString("name").ifEmpty { "Файл" })
                     put("url", url)
-                    put("subject", details.optString("subject"))
-                    put("date", details.optString("date"))
-                    put("topic", details.optString("topic"))
+                    put("subject", entry.optString("subject"))
+                    put("date", entry.optString("date"))
+                    put("topic", entry.optString("topic"))
                 })
             }
         } catch (e: Exception) {
-            Log.w("SGO_FILES", "Не удалось прочитать подробности $id: ${e.message}")
+            Log.w("SGO_FILES", "Не удалось прочитать найденные файлы: ${e.message}")
         }
     }
 
@@ -80,13 +80,27 @@ internal fun SgoClient.knownFiles(): JSONArray {
 }
 
 /**
- * Задания из загруженных недель, у которых ещё нет подробностей.
- * Их подробности и надо догрузить, чтобы найти вложения.
+ * Задания из загруженных недель, которые нужно проверить.
+ *
+ * refresh=false — только те, у которых подробностей ещё нет.
+ * refresh=true — все: так ловим новые вложения и правки учителя.
+ * weekOnly=true — только текущая неделя.
  */
-internal fun SgoClient.pendingAssignmentIds(): List<Int> {
+internal fun SgoClient.pendingAssignmentIds(
+    refresh: Boolean = false,
+    weekOnly: Boolean = false
+): List<Int> {
     val ids = LinkedHashSet<Int>()
-    val weeks = synchronized(diaryCache) { diaryCache.values.map { it.second } }
-    for (weekJson in weeks) {
+    // Недели от свежих к старым: обновлённые задания видны сразу.
+    var weeks = synchronized(diaryCache) {
+        diaryCache.entries.sortedByDescending { it.key }.map { it.key to it.value.second }
+    }
+    if (weekOnly) {
+        val current = currentWeekKey()
+        val picked = weeks.filter { it.first == current }
+        weeks = picked.ifEmpty { weeks.take(1) }
+    }
+    for ((_, weekJson) in weeks) {
         try {
             val days = JSONObject(weekJson).optJSONArray("days") ?: continue
             for (i in 0 until days.length()) {
@@ -106,21 +120,41 @@ internal fun SgoClient.pendingAssignmentIds(): List<Int> {
             Log.w("SGO_FILES", "Не удалось разобрать неделю дневника: ${e.message}")
         }
     }
+    if (refresh) return ids.toList()
     val cached = synchronized(detailsCache) { detailsCache.keys.toSet() }
     return ids.filterNot { it in cached }
 }
 
+/** Ключ текущей недели («гггг-ММ-дд» понедельника). */
+private fun currentWeekKey(): String {
+    val cal = Calendar.getInstance()
+    // Пн=1 -> 0, вс=7 -> 6.
+    val offset = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7
+    cal.add(Calendar.DAY_OF_YEAR, -offset)
+    return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(cal.time)
+}
+
 /**
  * Запускает фоновое сканирование подробностей заданий.
+ *
+ * refresh=true — перепроверяем задания заново: так находятся новые
+ * вложения и правки учителя.
+ * weekOnly=true — проверяем только текущую неделю.
+ *
  * True — если сканирование уже шло и нового не запустили.
  */
-internal fun SgoClient.startFilesScan(relogin: (() -> Boolean)? = null): Boolean {
+internal fun SgoClient.startFilesScan(
+    refresh: Boolean = false,
+    weekOnly: Boolean = false,
+    relogin: (() -> Boolean)? = null
+): Boolean {
     val pending: List<Int>
     synchronized(FilesScan) {
         if (FilesScan.running) return false
-        pending = pendingAssignmentIds().take(FILES_SCAN_LIMIT)
+        pending = pendingAssignmentIds(refresh, weekOnly).take(FILES_SCAN_LIMIT)
         val hasWeeks = synchronized(diaryCache) { diaryCache.isNotEmpty() }
-        if (pending.isEmpty() && hasWeeks) {
+        FilesScan.mode = if (refresh) "refresh" else "scan"
+        if (pending.isEmpty() && hasWeeks && !refresh) {
             // Все задания загруженных недель уже проверены.
             FilesScan.running = false
             FilesScan.done = 0
@@ -149,18 +183,18 @@ internal fun SgoClient.startFilesScan(relogin: (() -> Boolean)? = null): Boolean
                         FilesScan.error = e.message ?: "Сессия истекла"
                     }
                 }
-                ids = pendingAssignmentIds().take(FILES_SCAN_LIMIT)
+                ids = pendingAssignmentIds(refresh, weekOnly).take(FILES_SCAN_LIMIT)
                 FilesScan.total = ids.size
             }
 
             for (id in ids) {
                 try {
-                    getAssignmentJson(id)
+                    getAssignmentJson(id, force = refresh)
                 } catch (e: AuthExpiredException) {
                     // Сессия истекла — перевходим и пробуем ещё раз.
                     if (relogin != null && relogin()) {
                         try {
-                            getAssignmentJson(id)
+                            getAssignmentJson(id, force = refresh)
                         } catch (e2: Exception) {
                             FilesScan.error = e2.message ?: ""
                         }

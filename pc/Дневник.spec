@@ -5,7 +5,7 @@ a = Analysis(
     ['launcher.py'],
     pathex=[],
     binaries=[],
-    datas=[('../web', 'web')],
+    datas=[('../web', 'web'), ('../certs', 'certs')],
     hiddenimports=['winreg'],
     hookspath=[],
     hooksconfig={},

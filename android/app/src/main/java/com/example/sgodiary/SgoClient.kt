@@ -92,6 +92,12 @@ class SgoClient {
     // вложения учителя были видны прямо в списке дневника.
     internal val attachmentFiles = mutableMapOf<Int, JSONArray>()
 
+    // Реестр найденных файлов заданий (id → файлы и контекст).
+    // Живёт отдельно от кэша подробностей: кэш протухает через полчаса,
+    // а найденные вложения учителя должны оставаться в списке до следующей
+    // перепроверки. Заодно сюда попадают обновления: список заменяется целиком.
+    internal val filesRegistry = mutableMapOf<Int, JSONObject>()
+
     // Время последнего принудительного перечитывания недели дневника:
     // нужно, чтобы «След. неделя» не превращалась в частые запросы.
     internal val diaryForcedAt = mutableMapOf<String, Long>()
@@ -109,9 +115,16 @@ class SgoClient {
         synchronized(diaryCache) { diaryCache.clear() }
         synchronized(jsonCache) { jsonCache.clear() }
         synchronized(detailsCache) { detailsCache.clear() }
-        synchronized(attachmentFiles) { attachmentFiles.clear() }
         synchronized(diaryForcedAt) { diaryForcedAt.clear() }
         synchronized(termPeriodsCache) { termPeriodsCache.clear() }
+        // Найденные файлы не трогаем: обычное обновление не должно
+        // стирать список вкладки «Файлы». Выход из аккаунта чистит его отдельно.
+    }
+
+    /** Очищает найденные файлы — например, при выходе из аккаунта. */
+    fun clearFiles() {
+        synchronized(attachmentFiles) { attachmentFiles.clear() }
+        synchronized(filesRegistry) { filesRegistry.clear() }
     }
 
     fun isTokenExpired(): Boolean {

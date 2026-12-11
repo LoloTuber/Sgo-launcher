@@ -18,6 +18,7 @@ import { renderAnalytics } from './js/views/analytics.js';
 import { renderHome, updateHomeLive, setHomeEditMode, isHomeEditMode } from './js/views/home.js';
 import { renderModuleList, resetModuleLayout, bindGridColumns } from './js/views/homeLayout.js';
 import { loadFiles, initFiles } from './js/views/files.js';
+import { clearDetailsCache } from './js/views/details.js';
 import { applyTabOrder, initTabOrder } from './js/tabOrder.js';
 
 // --- Безопасный localStorage ---
@@ -1261,13 +1262,19 @@ function refreshAll() {
   state.results = null;
 
   api.postRefresh()
-    .then(() => Promise.allSettled([
-      loadQuick(true),
-      loadGrades(true),
-      loadResults(true),
-      loadDiary(state.currentWeek),
-      loadSchedule(state.scheduleWeek)
-    ]))
+    .then(async () => {
+      // Подробности заданий обновляем тоже: учитель мог изменить описание
+      // или добавить вложение, а в кэше лежит старая копия.
+      await clearDetailsCache();
+      await Promise.allSettled([
+        loadQuick(true),
+        loadGrades(true),
+        loadResults(true),
+        loadDiary(state.currentWeek),
+        loadSchedule(state.scheduleWeek),
+        loadFiles()
+      ]);
+    })
     .finally(() => {
       btn.classList.remove("is-busy");
       toast("Данные обновлены");

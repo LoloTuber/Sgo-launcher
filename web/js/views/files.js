@@ -8,6 +8,7 @@
  */
 
 import { escapeHtml, toast } from '../utils.js';
+import { clearDetailsCache } from './details.js';
 import * as api from '../api.js';
 
 const SCAN_POLL_MS = 1500;
@@ -52,7 +53,10 @@ function renderStatus(data) {
 
   if (scan.running) {
     const total = scan.total || 0;
-    box.textContent = `Ищем вложения… ${scan.done || 0} из ${total}`;
+    const done = scan.done || 0;
+    box.textContent = scan.mode === "refresh"
+      ? `Проверяем задания… ${done} из ${total}`
+      : `Ищем вложения… ${done} из ${total}`;
     box.classList.remove("is-error");
     return;
   }
@@ -176,6 +180,9 @@ async function startScan() {
     if (result && result.started) {
       toast("Сканирование запущено");
       startPolling();
+    } else if (result && result.scan && result.scan.running) {
+      toast("Сканирование уже идёт");
+      startPolling();
     } else {
       toast("Сканировать нечего: все задания уже проверены");
     }
@@ -185,6 +192,39 @@ async function startScan() {
   } finally {
     busy = false;
     if (btn) { btn.disabled = false; btn.textContent = "Сканировать"; }
+  }
+}
+
+/**
+ * Обновляет список: перепроверяем задания у учителя.
+ *
+ * Нужно, когда учитель изменил подробности или добавил вложение:
+ * сервер перечитывает задания заново и обновляет список файлов.
+ */
+async function refreshFiles() {
+  if (busy) return;
+  busy = true;
+  const btn = document.querySelector("#files-refresh");
+  if (btn) { btn.disabled = true; btn.textContent = "Обновляю…"; }
+  try {
+    const result = await api.refreshFiles();
+    // Подробности заданий обновляем тоже: иначе откроется старая версия.
+    await clearDetailsCache();
+    if (result && result.started) {
+      toast("Проверяем задания — новые файлы появятся через минуту");
+      startPolling();
+    } else if (result && result.scan && result.scan.running) {
+      toast("Обновление уже идёт");
+      startPolling();
+    } else {
+      toast("Обновлять нечего");
+    }
+    await loadFiles();
+  } catch (e) {
+    toast(e.message || "Не удалось обновить список");
+  } finally {
+    busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = "Обновить"; }
   }
 }
 
@@ -223,7 +263,7 @@ export function initFiles() {
   if (scanBtn) scanBtn.addEventListener("click", startScan);
 
   const refreshBtn = document.querySelector("#files-refresh");
-  if (refreshBtn) refreshBtn.addEventListener("click", () => loadFiles());
+  if (refreshBtn) refreshBtn.addEventListener("click", refreshFiles);
 
   const folderBtn = document.querySelector("#files-folder");
   if (folderBtn) {

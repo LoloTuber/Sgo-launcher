@@ -44,7 +44,17 @@ export const getSchedule = (weekIso) => {
   return fetchJson(url);
 };
 
-export const getAssignmentDetails = (id) => fetchJson(`/api/assignment/${encodeURIComponent(id)}`);
+/**
+ * Подробности задания.
+ * refresh=true — перечитать у СГО: учитель мог изменить описание
+ * или добавить вложение.
+ */
+export const getAssignmentDetails = (id, refresh) => {
+  const url = refresh
+    ? `/api/assignment/${encodeURIComponent(id)}?refresh=1`
+    : `/api/assignment/${encodeURIComponent(id)}`;
+  return fetchJson(url);
+};
 
 /** Сведения о сборке приложения — показываются в служебном режиме. */
 export const getAbout = () => fetchJson("/api/about");
@@ -81,6 +91,9 @@ export const getFiles = () => fetchJson("/api/files");
 
 /** Фоновое сканирование: сервер догружает подробности заданий и ищет вложения. */
 export const scanFiles = () => jsonPost("/api/files/scan");
+
+/** Перепроверка заданий: ловим новые вложения и правки учителя. */
+export const refreshFiles = () => jsonPost("/api/files/refresh");
 
 /** Сохраняет файл на диск: ПК — «Загрузки\Дневник», Android — «Загрузки» телефона. */
 export const saveFile = (guid, name) => jsonPost(`/api/attachment/${encodeURIComponent(guid)}/save`, { name });

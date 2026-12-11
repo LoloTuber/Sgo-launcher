@@ -134,6 +134,11 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
             if (uri == "/api/refresh" && method == Method.POST) {
                 client.reset()
                 relogin()
+                // Перепроверяем текущую неделю в фоне: учитель мог изменить
+                // описание или добавить вложение. Найденные файлы при этом
+                // не стираются, а полную перепроверку всех недель делает
+                // кнопка «Обновить» во вкладке «Файлы».
+                client.startFilesScan(refresh = true, weekOnly = true) { relogin() }
                 return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true}")
             }
 
@@ -146,6 +151,8 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
             if (uri == "/api/logout" && method == Method.POST) {
                 prefs.edit().remove("login").remove("pass").remove("school").commit()
                 client.reset()
+                // Найденные файлы — тоже данные учётной записи: удаляем.
+                client.clearFiles()
                 Log.i("SGO_SERVER", "Пользователь вышел из аккаунта")
                 return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true}")
             }
@@ -305,6 +312,7 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
                         put("done", FilesScan.done)
                         put("total", FilesScan.total)
                         put("found", files.length())
+                        put("mode", FilesScan.mode)
                         put("error", FilesScan.error)
                     })
                 }
@@ -322,6 +330,25 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
                         put("done", FilesScan.done)
                         put("total", FilesScan.total)
                         put("found", client.knownFiles().length())
+                        put("mode", FilesScan.mode)
+                        put("error", FilesScan.error)
+                    })
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", payload.toString())
+            }
+
+            if (uri == "/api/files/refresh" && method == Method.POST) {
+                // Перепроверка заданий: ловим новые вложения и правки учителя.
+                val started = client.startFilesScan(refresh = true) { relogin() }
+                val payload = JSONObject().apply {
+                    put("ok", true)
+                    put("started", started)
+                    put("scan", JSONObject().apply {
+                        put("running", FilesScan.running)
+                        put("done", FilesScan.done)
+                        put("total", FilesScan.total)
+                        put("found", client.knownFiles().length())
+                        put("mode", FilesScan.mode)
                         put("error", FilesScan.error)
                     })
                 }
@@ -440,7 +467,11 @@ class SgoServer(private val context: Context) : NanoHTTPD(8080) {
                         }
                         uri.startsWith("/api/assignment/") -> {
                             val id = uri.substringAfterLast("/").toIntOrNull() ?: 0
-                            client.getAssignmentJson(id)
+                            // refresh=1 — перечитать задание у СГО: учитель мог
+                            // изменить описание или добавить вложение.
+                            val raw = query["refresh"]?.firstOrNull()?.trim()?.lowercase()
+                            val force = raw == "1" || raw == "true" || raw == "yes"
+                            client.getAssignmentJson(id, force)
                         }
                         else -> null
                     }

@@ -10,14 +10,18 @@ import org.json.JSONObject
  * Ответ кэшируется на 30 минут: клик по оценке не должен каждый раз
  * ходить в СГО. Заранее загруженные подробности лежат в том же кэше.
  */
-internal fun SgoClient.getAssignmentJson(id: Int): String {
-    val cached = synchronized(detailsCache) {
-        val entry = detailsCache[id]
-        if (entry != null && System.currentTimeMillis() - entry.first < DETAILS_CACHE_TTL) entry else null
-    }
-    if (cached != null) {
-        rememberAttachmentFiles(id, cached.second)
-        return cached.second
+internal fun SgoClient.getAssignmentJson(id: Int, force: Boolean = false): String {
+    // force=True — перечитываем задание у СГО: учитель мог изменить
+    // описание или добавить вложение.
+    if (!force) {
+        val cached = synchronized(detailsCache) {
+            val entry = detailsCache[id]
+            if (entry != null && System.currentTimeMillis() - entry.first < DETAILS_CACHE_TTL) entry else null
+        }
+        if (cached != null) {
+            rememberAttachmentFiles(id, cached.second)
+            return cached.second
+        }
     }
 
     val json = fetchAssignmentJson(id)
@@ -28,12 +32,25 @@ internal fun SgoClient.getAssignmentJson(id: Int): String {
 
 /**
  * Запоминает прикреплённые файлы задания.
+ *
  * Они нужны, чтобы вложения учителя были видны прямо в списке дневника.
+ * Реестр живёт отдельно от кэша подробностей: кэш протухает, а найденные
+ * вложения должны оставаться в списке до следующей перепроверки.
  */
 private fun SgoClient.rememberAttachmentFiles(id: Int, json: String) {
     try {
-        val files = JSONObject(json).optJSONArray("files") ?: JSONArray()
+        val obj = JSONObject(json)
+        val files = obj.optJSONArray("files") ?: JSONArray()
         synchronized(attachmentFiles) { attachmentFiles[id] = files }
+        // Список заменяем целиком: удалённые учителем вложения исчезают,
+        // новые появляются.
+        val context = JSONObject().apply {
+            put("files", files)
+            put("subject", obj.optString("subject"))
+            put("topic", obj.optString("topic"))
+            put("date", obj.optString("date"))
+        }
+        synchronized(filesRegistry) { filesRegistry[id] = context }
     } catch (e: Exception) {
         Log.w("SGO_DETAILS", "Не удалось запомнить файлы задания $id: ${e.message}")
     }
